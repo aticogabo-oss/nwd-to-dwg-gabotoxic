@@ -21,45 +21,75 @@ namespace NwdToDwg.NavisworksPlugin
     [RibbonLayout("NwdToDwgPlugin.xaml")]
     [RibbonTab("ID_Tab_NwdToDwg", DisplayName = "NWD to DWG Gabotoxic")]
     [Command("ID_Button_ExportDwg",
-        DisplayName = "Exportar a DWG 3D Solid",
-        Icon = "",
-        LargeIcon = "",
+        DisplayName = "Exportar a\nDWG 3D Solid",
+        Icon = "Resources\\export_16.png",
+        LargeIcon = "Resources\\export_32.png",
         ToolTip = "Convierte la geometría 3D del modelo Navisworks en sólidos 3D reales de AutoCAD (.dwg)")]
     public sealed class NwdToDwgRibbonPlugin : CommandHandlerPlugin
     {
+        public override CommandState CanExecuteCommand(string name)
+        {
+            return new CommandState(true);
+        }
+
         public override int ExecuteCommand(string name, params string[] parameters)
         {
             if (name == "ID_Button_ExportDwg")
+            {
+                OpenExportDialog();
+            }
+
+            return 0;
+        }
+
+        internal static void OpenExportDialog()
+        {
+            try
             {
                 Document? doc = NwApp.ActiveDocument;
                 if (doc == null || doc.Models.Count == 0)
                 {
                     MessageBox.Show(
                         "Abre primero un archivo .nwd / .nwf / .nwc en Navisworks.",
-                        "Sin documento abierto",
+                        "NWD to DWG Gabotoxic",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
-                    return 0;
+                    return;
                 }
 
                 using var dlg = new ExportDialog(doc);
                 dlg.ShowDialog();
             }
-
-            return 0;
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    $"Error al abrir NWD to DWG Gabotoxic:\n{ex.Message}",
+                    "NWD to DWG Gabotoxic",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
     }
 
     /// <summary>
     /// Headless Add-In plugin invoked by the standalone CLI tool (nwd2dwg.exe) via
     /// NavisworksApplication.ExecuteAddInPlugin("NwdToDwg.Headless.GABO", args).
+    /// Hidden from Tool Add-ins UI via AddInLocation.None.
     /// </summary>
     [Plugin("NwdToDwg.Headless", "GABO",
         DisplayName = "NWD to DWG Gabotoxic (Headless)")]
+    [AddInPlugin(AddInLocation.None)]
     public sealed class NwdToDwgHeadlessPlugin : AddInPlugin
     {
         public override int Execute(params string[] parameters)
         {
+            // If invoked interactively with no CLI parameters, open the export UI dialog instead of failing silently
+            if (parameters == null || parameters.Length == 0)
+            {
+                NwdToDwgRibbonPlugin.OpenExportDialog();
+                return 0;
+            }
+
             // Expected parameters:
             // [0] output .nwdmesh path
             // [1] units (m|mm|cm|in|ft|auto)
@@ -82,7 +112,7 @@ namespace NwdToDwg.NavisworksPlugin
 
             try
             {
-                if (parameters == null || parameters.Length < 1 || string.IsNullOrWhiteSpace(parameters[0]))
+                if (string.IsNullOrWhiteSpace(parameters[0]))
                 {
                     Log("ERROR: Falta ruta de salida .nwdmesh en parámetros.");
                     return 2;

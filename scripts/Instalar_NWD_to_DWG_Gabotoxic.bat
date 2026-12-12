@@ -25,6 +25,7 @@ if exist "%OLD_BUNDLE%" rmdir /s /q "%OLD_BUNDLE%"
 if exist "%BUNDLE%" rmdir /s /q "%BUNDLE%"
 mkdir "%CONTENTS%\en-US" || exit /b 1
 mkdir "%CONTENTS%\es-ES" || exit /b 1
+mkdir "%CONTENTS%\Resources" || exit /b 1
 mkdir "%WORKER%" || exit /b 1
 
 copy /y "%ROOT%\PackageContents.xml" "%BUNDLE%\PackageContents.xml" >nul || exit /b 1
@@ -33,6 +34,8 @@ copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\bin\Release\net48\NwdToDwg.Naviswo
 copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\bin\Release\net48\NwdToDwg.Core.dll" "%CONTENTS%\" >nul || exit /b 1
 copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\en-US\NwdToDwgPlugin.xaml" "%CONTENTS%\en-US\NwdToDwgPlugin.xaml" >nul || exit /b 1
 copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\en-US\NwdToDwgPlugin.xaml" "%CONTENTS%\es-ES\NwdToDwgPlugin.xaml" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\Resources\export_16.png" "%CONTENTS%\Resources\export_16.png" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\Resources\export_32.png" "%CONTENTS%\Resources\export_32.png" >nul || exit /b 1
 
 copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.dll" "%WORKER%\" >nul || exit /b 1
 copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.Core.dll" "%WORKER%\" >nul || exit /b 1
