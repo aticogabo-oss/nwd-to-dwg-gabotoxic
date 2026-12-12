@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<RibbonControl x:Uid="NwdToDwg_RibbonControl"
+               xmlns="clr-namespace:Autodesk.Windows;assembly=AdWindows"
+               xmlns:wpf="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+               xmlns:adwi="clr-namespace:Autodesk.Internal.Windows;assembly=AdWindows"
+               xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+               xmlns:local="clr-namespace:Autodesk.Navisworks.Gui.Roamer.AIRLook;assembly=navisworks.gui.roamer">
+  <RibbonTab Id="ID_Tab_NwdToDwg" KeyTip="DW" Title="NWD to DWG Gabotoxic">
+    <RibbonPanel x:Uid="RibbonPanel_Export">
+      <RibbonPanelSource x:Uid="RibbonPanelSource_Export" KeyTip="E" Title="NWD to DWG Gabotoxic">
+        <local:NWRibbonButton x:Uid="Button_ExportDwg"
+                              Id="ID_Button_ExportDwg"
+                              Size="Large"
+                              KeyTip="S"
+                              ShowText="True"
+                              Text="Exportar a&#x0a;DWG 3D Solid"
+                              Orientation="Vertical" />
+      </RibbonPanelSource>
+    </RibbonPanel>
+  </RibbonTab>
+</RibbonControl>
