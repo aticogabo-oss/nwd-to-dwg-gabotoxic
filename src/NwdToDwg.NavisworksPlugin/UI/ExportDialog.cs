@@ -2,13 +2,13 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Autodesk.Navisworks.Api;
 using NwdToDwg.Core.Format;
 using NwdToDwg.Core.Geometry;
 using NwdToDwg.NavisworksPlugin.Extraction;
-using NwApp = Autodesk.Navisworks.Api.Application;
 
 namespace NwdToDwg.NavisworksPlugin.UI
 {
@@ -25,20 +25,24 @@ namespace NwdToDwg.NavisworksPlugin.UI
         private readonly CheckBox _chkXData;
         private readonly NumericUpDown _numThickenMm;
         private readonly TextBox _txtLog;
+        private readonly Label _lblStatus;
         private readonly Button _btnExport;
+        private readonly Button _btnCancel;
         private readonly Button _btnOpenFolder;
         private readonly Button _btnClose;
         private readonly ProgressBar _progress;
 
         private string? _lastOutputDwg;
+        private CancellationTokenSource? _cts;
+        private Stopwatch? _buildSw;
 
         public ExportDialog(Document doc)
         {
             _doc = doc ?? throw new ArgumentNullException(nameof(doc));
 
             Text = "NWD to DWG Gabotoxic — Exportar a AutoCAD DWG (3D Solid)";
-            Size = new Size(680, 620);
-            MinimumSize = new Size(640, 560);
+            Size = new Size(720, 660);
+            MinimumSize = new Size(660, 580);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.5f);
 
@@ -47,11 +51,12 @@ namespace NwdToDwg.NavisworksPlugin.UI
                 Dock = DockStyle.Fill,
                 Padding = new Padding(14),
                 ColumnCount = 1,
-                RowCount = 4
+                RowCount = 5
             };
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             // 1. Output file row
@@ -139,13 +144,13 @@ namespace NwdToDwg.NavisworksPlugin.UI
 
             _chkPrimitives = new CheckBox
             {
-                Text = "Detectar cajas y cilindros/tuberías analíticas (3D Solids suaves sin facetado)",
+                Text = "Detectar cajas y cilindros/tuberías analíticas (3D Solids suaves y ultrarrápidos)",
                 Checked = true,
                 AutoSize = true
             };
             _chkOptimize = new CheckBox
             {
-                Text = "Fusionar caras coplanares al convertir mallas a 3D Solid (malla limpia)",
+                Text = "Fusionar caras coplanares en sólidos simples (≤ 300 triángulos)",
                 Checked = true,
                 AutoSize = true
             };
@@ -190,28 +195,48 @@ namespace NwdToDwg.NavisworksPlugin.UI
             };
             logGroup.Controls.Add(_txtLog);
 
-            // 4. Footer buttons + progress
+            // 4. Live status line
+            _lblStatus = new Label
+            {
+                Text = "Listo para exportar (centrado automático UTM + reparación multi-núcleo + caché de sólidos).",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ForeColor = System.Drawing.Color.FromArgb(55, 65, 81),
+                Padding = new Padding(2, 4, 2, 2)
+            };
+
+            // 5. Footer buttons + progress
             var footer = new TableLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                ColumnCount = 4,
+                ColumnCount = 5,
                 AutoSize = true,
-                Padding = new Padding(0, 8, 0, 0)
+                Padding = new Padding(0, 4, 0, 0)
             };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _progress = new ProgressBar { Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous, Height = 28 };
-            _btnOpenFolder = new Button { Text = "Abrir carpeta", AutoSize = true, Enabled = false, Padding = new Padding(10, 4, 10, 4) };
+            _progress = new ProgressBar { Dock = DockStyle.Fill, Style = ProgressBarStyle.Continuous, Minimum = 0, Maximum = 100, Height = 28 };
+            _btnOpenFolder = new Button { Text = "Abrir carpeta", AutoSize = true, Enabled = false, Padding = new Padding(8, 4, 8, 4) };
             _btnOpenFolder.Click += (_, _) => OpenOutputFolder();
+
+            _btnCancel = new Button
+            {
+                Text = "Cancelar",
+                AutoSize = true,
+                Enabled = false,
+                Padding = new Padding(10, 4, 10, 4)
+            };
+            _btnCancel.Click += (_, _) => RequestCancel();
 
             _btnExport = new Button
             {
                 Text = "Exportar a DWG 3D Solid",
                 AutoSize = true,
-                Padding = new Padding(14, 4, 14, 4),
+                Padding = new Padding(12, 4, 12, 4),
                 BackColor = System.Drawing.Color.FromArgb(0, 120, 212),
                 ForeColor = System.Drawing.Color.White,
                 FlatStyle = FlatStyle.Flat
@@ -223,15 +248,25 @@ namespace NwdToDwg.NavisworksPlugin.UI
 
             footer.Controls.Add(_progress, 0, 0);
             footer.Controls.Add(_btnOpenFolder, 1, 0);
-            footer.Controls.Add(_btnExport, 2, 0);
-            footer.Controls.Add(_btnClose, 3, 0);
+            footer.Controls.Add(_btnCancel, 2, 0);
+            footer.Controls.Add(_btnExport, 3, 0);
+            footer.Controls.Add(_btnClose, 4, 0);
 
             mainLayout.Controls.Add(fileGroup, 0, 0);
             mainLayout.Controls.Add(optGroup, 0, 1);
             mainLayout.Controls.Add(logGroup, 0, 2);
-            mainLayout.Controls.Add(footer, 0, 3);
+            mainLayout.Controls.Add(_lblStatus, 0, 3);
+            mainLayout.Controls.Add(footer, 0, 4);
 
             Controls.Add(mainLayout);
+
+            FormClosing += (_, e) =>
+            {
+                if (_cts != null && !_cts.IsCancellationRequested)
+                {
+                    _cts.Cancel();
+                }
+            };
 
             string? acad = AcadConsoleRunner.FindAcCoreConsole();
             AppendLog(acad != null
@@ -292,12 +327,52 @@ namespace NwdToDwg.NavisworksPlugin.UI
 
         private void AppendLog(string msg)
         {
+            if (IsDisposed) return;
             if (InvokeRequired)
             {
                 BeginInvoke(new Action<string>(AppendLog), msg);
                 return;
             }
             _txtLog.AppendText(msg + Environment.NewLine);
+        }
+
+        private void UpdateBuildProgress(BuildProgress bp)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action<BuildProgress>(UpdateBuildProgress), bp);
+                return;
+            }
+
+            if (_progress.Style != ProgressBarStyle.Continuous)
+                _progress.Style = ProgressBarStyle.Continuous;
+
+            int pct = bp.TotalItems > 0 ? Math.Min(100, Math.Max(0, (int)(100L * bp.DoneItems / bp.TotalItems))) : 0;
+            _progress.Value = pct;
+
+            string etaText = string.Empty;
+            if (_buildSw != null && bp.DoneItems > 10 && bp.TotalItems > bp.DoneItems)
+            {
+                double secsPerItem = _buildSw.Elapsed.TotalSeconds / bp.DoneItems;
+                double remSecs = secsPerItem * (bp.TotalItems - bp.DoneItems);
+                etaText = remSecs < 60
+                    ? $" · ~{remSecs:F0} s restantes"
+                    : $" · ~{remSecs / 60.0:F1} min restantes";
+            }
+
+            _lblStatus.Text = $"AutoCAD 3D Solid: {bp.DoneItems:N0} / {bp.TotalItems:N0} ({pct}%) · {bp.TotalSolids:N0} sólidos ({bp.ClonedSolids:N0} caché) · {bp.FallbackMeshes:N0} respaldo{etaText}";
+        }
+
+        private void RequestCancel()
+        {
+            if (_cts != null && !_cts.IsCancellationRequested)
+            {
+                _btnCancel.Enabled = false;
+                _lblStatus.Text = "Cancelando exportación...";
+                AppendLog("Cancelando exportación a solicitud del usuario...");
+                _cts.Cancel();
+            }
         }
 
         private async Task RunExportAsync()
@@ -315,8 +390,14 @@ namespace NwdToDwg.NavisworksPlugin.UI
             _btnExport.Enabled = false;
             _btnClose.Enabled = false;
             _btnOpenFolder.Enabled = false;
+            _btnCancel.Enabled = true;
             _progress.Style = ProgressBarStyle.Marquee;
+            _progress.Value = 0;
             _txtLog.Clear();
+            _lblStatus.Text = "Paso 1/2: Extrayendo geometría desde Navisworks...";
+
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
 
             var options = new ExportOptions
             {
@@ -341,11 +422,12 @@ namespace NwdToDwg.NavisworksPlugin.UI
                 {
                     AppendLog(msg);
                     System.Windows.Forms.Application.DoEvents();
-                });
+                }, token);
 
                 if (pkg.Items.Count == 0)
                 {
                     AppendLog("No se encontró geometría en el alcance seleccionado.");
+                    _lblStatus.Text = "Sin geometría para exportar.";
                     MessageBox.Show(this, "No se encontraron elementos con geometría en el alcance seleccionado.",
                         "Sin geometría", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
@@ -354,38 +436,65 @@ namespace NwdToDwg.NavisworksPlugin.UI
                 pkg.WriteToFile(tempMesh);
                 AppendLog($"Paquete temporal generado ({new FileInfo(tempMesh).Length / 1024.0:F1} KB).");
                 AppendLog("Paso 2/2: Construyendo 3D Solids reales en AutoCAD Core Console...");
+                _lblStatus.Text = $"Paso 2/2: Preprocesando {pkg.Items.Count:N0} elementos en paralelo...";
 
+                _buildSw = Stopwatch.StartNew();
                 string reportJson = Path.ChangeExtension(outDwg, ".report.json");
                 AcadRunResult res = await Task.Run(() =>
-                    AcadConsoleRunner.BuildDwg(tempMesh, outDwg, reportJson, progressLog: AppendLog));
+                    AcadConsoleRunner.BuildDwg(
+                        tempMesh,
+                        outDwg,
+                        reportJson,
+                        progressLog: AppendLog,
+                        onProgress: UpdateBuildProgress,
+                        cancellationToken: token));
+                _buildSw.Stop();
 
-                if (res.Success)
+                if (res.Cancelled)
+                {
+                    _lblStatus.Text = "Exportación cancelada.";
+                    AppendLog("Exportación cancelada por el usuario.");
+                }
+                else if (res.Success)
                 {
                     _lastOutputDwg = outDwg;
                     _btnOpenFolder.Enabled = true;
+                    _progress.Style = ProgressBarStyle.Continuous;
+                    _progress.Value = 100;
+                    _lblStatus.Text = $"Completado en {_buildSw.Elapsed.TotalSeconds:F1} s: {Path.GetFileName(outDwg)}";
                     AppendLog($"\n¡EXPORTACIÓN COMPLETADA EXITOSAMENTE!\nArchivo: {outDwg}\nReporte: {reportJson}");
                     MessageBox.Show(this,
-                        $"Exportación a DWG 3D Solid completada:\n\n{outDwg}",
-                        "Exportación completada", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        $"Exportación a DWG 3D Solid completada en {_buildSw.Elapsed.TotalSeconds:F1} s:\n\n{outDwg}",
+                        "NWD to DWG Gabotoxic", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else
                 {
+                    _lblStatus.Text = "Error durante la generación del DWG.";
                     AppendLog($"\nERROR en AutoCAD Core Console:\n{res.ErrorMessage}\n{res.StdOut}");
                     MessageBox.Show(this,
                         $"Ocurrió un error al generar el DWG:\n{res.ErrorMessage}",
                         "Error de exportación", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
+            catch (OperationCanceledException)
+            {
+                _lblStatus.Text = "Exportación cancelada.";
+                AppendLog("Exportación cancelada por el usuario.");
+            }
             catch (Exception ex)
             {
+                _lblStatus.Text = "Error inesperado.";
                 AppendLog($"ERROR: {ex.Message}\n{ex.StackTrace}");
                 MessageBox.Show(this, ex.Message, "Error inesperado", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
                 try { if (File.Exists(tempMesh)) File.Delete(tempMesh); } catch { }
-                _progress.Style = ProgressBarStyle.Continuous;
-                _progress.Value = 100;
+                _cts?.Dispose();
+                _cts = null;
+                if (_progress.Style == ProgressBarStyle.Marquee)
+                    _progress.Style = ProgressBarStyle.Continuous;
+                _btnCancel.Enabled = false;
                 _btnExport.Enabled = true;
                 _btnClose.Enabled = true;
             }

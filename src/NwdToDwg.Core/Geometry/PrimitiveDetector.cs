@@ -155,13 +155,16 @@ namespace NwdToDwg.Core.Geometry
             ay = (ay - ax * Vec3.Dot(ay, ax)).Normalized();
             az = Vec3.Cross(ax, ay).Normalized();
 
+            // Shift all projections relative to shell center so UTM coordinates (~1e10) keep full precision
+            Vec3 refOrigin = (shell.MinBounds + shell.MaxBounds) * 0.5;
+
             double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
             double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
             double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
 
             for (int i = 0; i < shell.Vertices.Count; i++)
             {
-                Vec3 p = shell.Vertices[i];
+                Vec3 p = shell.Vertices[i] - refOrigin;
                 double px = Vec3.Dot(p, ax);
                 double py = Vec3.Dot(p, ay);
                 double pz = Vec3.Dot(p, az);
@@ -184,7 +187,7 @@ namespace NwdToDwg.Core.Geometry
             double eps = Math.Max(1e-5, diag * 1e-3);
             for (int i = 0; i < shell.Vertices.Count; i++)
             {
-                Vec3 p = shell.Vertices[i];
+                Vec3 p = shell.Vertices[i] - refOrigin;
                 double px = Vec3.Dot(p, ax);
                 double py = Vec3.Dot(p, ay);
                 double pz = Vec3.Dot(p, az);
@@ -197,7 +200,8 @@ namespace NwdToDwg.Core.Geometry
                 if (!onSurface) return null;
             }
 
-            Vec3 center = ax * ((minX + maxX) * 0.5) +
+            Vec3 center = refOrigin +
+                          ax * ((minX + maxX) * 0.5) +
                           ay * ((minY + maxY) * 0.5) +
                           az * ((minZ + maxZ) * 0.5);
 
@@ -219,20 +223,37 @@ namespace NwdToDwg.Core.Geometry
             List<NormalCluster> clusters,
             double diag)
         {
-            // Find candidate antiparallel end-cap normal pair (top & bottom planar caps)
+            // Find the antiparallel end-cap normal pair (works even for very long slender pipes
+            // whose end-cap areas are smaller than lateral strip facets).
+            // For the true cylinder/frustum axis, ALL other clusters have a constant axial dot product
+            // (0 for a cylinder, constant sin(taper) for a frustum).
             Vec3? candidateAxis = null;
-            int capClusterA = -1, capClusterB = -1;
 
-            int searchLimit = Math.Min(clusters.Count, 8);
-            for (int i = 0; i < searchLimit && candidateAxis == null; i++)
+            for (int i = 0; i < clusters.Count && candidateAxis == null; i++)
             {
-                for (int j = i + 1; j < searchLimit; j++)
+                Vec3 ni = clusters[i].Direction;
+                for (int j = i + 1; j < clusters.Count; j++)
                 {
-                    if (Vec3.Dot(clusters[i].Direction, clusters[j].Direction) <= -0.999)
+                    if (Vec3.Dot(ni, clusters[j].Direction) > -0.999)
+                        continue;
+
+                    double dotSum = 0;
+                    int otherCount = 0;
+                    double minDot = 1.0, maxDot = -1.0;
+
+                    for (int k = 0; k < clusters.Count; k++)
                     {
-                        candidateAxis = clusters[i].Direction.Normalized();
-                        capClusterA = i;
-                        capClusterB = j;
+                        if (k == i || k == j) continue;
+                        double d = Vec3.Dot(clusters[k].Direction, ni);
+                        if (d < minDot) minDot = d;
+                        if (d > maxDot) maxDot = d;
+                        dotSum += d;
+                        otherCount++;
+                    }
+
+                    if (otherCount >= 8 && (maxDot - minDot) <= 0.08 && Math.Abs(dotSum / otherCount) < 0.85)
+                    {
+                        candidateAxis = ni.Normalized();
                         break;
                     }
                 }
@@ -245,12 +266,15 @@ namespace NwdToDwg.Core.Geometry
             Vec3 ax = Vec3.Cross(az, refV).Normalized();
             Vec3 ay = Vec3.Cross(az, ax).Normalized();
 
+            // Shift all projections relative to shell center so UTM coordinates (~1e10) keep full precision
+            Vec3 refOrigin = (shell.MinBounds + shell.MaxBounds) * 0.5;
+
             // Project vertices onto axis to find minZ, maxZ
             double minZ = double.PositiveInfinity, maxZ = double.NegativeInfinity;
             var verts = shell.Vertices;
             for (int i = 0; i < verts.Count; i++)
             {
-                double z = Vec3.Dot(verts[i], az);
+                double z = Vec3.Dot(verts[i] - refOrigin, az);
                 if (z < minZ) minZ = z;
                 if (z > maxZ) maxZ = z;
             }
@@ -267,9 +291,10 @@ namespace NwdToDwg.Core.Geometry
 
             for (int i = 0; i < verts.Count; i++)
             {
-                double x = Vec3.Dot(verts[i], ax);
-                double y = Vec3.Dot(verts[i], ay);
-                double z = Vec3.Dot(verts[i], az);
+                Vec3 rel = verts[i] - refOrigin;
+                double x = Vec3.Dot(rel, ax);
+                double y = Vec3.Dot(rel, ay);
+                double z = Vec3.Dot(rel, az);
                 allProj[i] = (x, y, z);
 
                 if (Math.Abs(z - minZ) <= zTol) bottomPts.Add((x, y));
@@ -366,7 +391,7 @@ namespace NwdToDwg.Core.Geometry
             double volErr = Math.Abs(shell.SignedVolume - expectedPolyVol) / expectedPolyVol;
             if (volErr > 0.03) return null;
 
-            Vec3 center = ax * cx + ay * cy + az * (0.5 * (minZ + maxZ));
+            Vec3 center = refOrigin + ax * cx + ay * cy + az * (0.5 * (minZ + maxZ));
             return new DetectedPrimitive
             {
                 Kind = PrimitiveKind.CylinderOrFrustum,

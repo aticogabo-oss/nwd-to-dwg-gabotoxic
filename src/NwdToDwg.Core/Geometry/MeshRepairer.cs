@@ -568,12 +568,15 @@ namespace NwdToDwg.Core.Geometry
                 return new List<Triangle> { new Triangle(loop[0], loop[1], loop[2]) };
             }
 
-            // Newell normal of polygon
+            // Shift to local origin verts[loop[0]] so UTM coordinates (~1e10) never lose precision
+            Vec3 origin = verts[loop[0]];
+
+            // Newell normal of polygon (relative to local origin)
             Vec3 normal = Vec3.Zero;
             for (int i = 0; i < n; i++)
             {
-                Vec3 a = verts[loop[i]];
-                Vec3 b = verts[loop[(i + 1) % n]];
+                Vec3 a = verts[loop[i]] - origin;
+                Vec3 b = verts[loop[(i + 1) % n]] - origin;
                 normal = new Vec3(
                     normal.X + (a.Y - b.Y) * (a.Z + b.Z),
                     normal.Y + (a.Z - b.Z) * (a.X + b.X),
@@ -584,7 +587,7 @@ namespace NwdToDwg.Core.Geometry
             if (nLen < 1e-12) return null;
             normal = normal / nLen;
 
-            // Project onto 2D plane orthonormal basis (u, v)
+            // Project onto 2D plane orthonormal basis (u, v) relative to local origin
             Vec3 refAxis = Math.Abs(normal.X) < 0.9 ? Vec3.UnitX : Vec3.UnitY;
             Vec3 uAxis = Vec3.Cross(normal, refAxis).Normalized();
             Vec3 vAxis = Vec3.Cross(normal, uAxis).Normalized();
@@ -592,7 +595,7 @@ namespace NwdToDwg.Core.Geometry
             var pts2D = new (double x, double y)[n];
             for (int i = 0; i < n; i++)
             {
-                Vec3 p = verts[loop[i]];
+                Vec3 p = verts[loop[i]] - origin;
                 pts2D[i] = (Vec3.Dot(p, uAxis), Vec3.Dot(p, vAxis));
             }
 
@@ -678,13 +681,16 @@ namespace NwdToDwg.Core.Geometry
 
         public static double ComputeSignedVolume(IReadOnlyList<Vec3> verts, IReadOnlyList<Triangle> tris)
         {
+            if (verts.Count == 0 || tris.Count == 0) return 0.0;
+            // Translate relative to verts[0] to prevent catastrophic cancellation at UTM coordinates (~1e10)
+            Vec3 origin = verts[0];
             double vol6 = 0;
             for (int i = 0; i < tris.Count; i++)
             {
                 Triangle t = tris[i];
-                Vec3 a = verts[t.A];
-                Vec3 b = verts[t.B];
-                Vec3 c = verts[t.C];
+                Vec3 a = verts[t.A] - origin;
+                Vec3 b = verts[t.B] - origin;
+                Vec3 c = verts[t.C] - origin;
                 vol6 += Vec3.Dot(a, Vec3.Cross(b, c));
             }
             return vol6 / 6.0;

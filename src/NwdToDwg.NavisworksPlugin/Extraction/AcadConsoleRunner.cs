@@ -2,17 +2,37 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace NwdToDwg.NavisworksPlugin.Extraction
 {
     public sealed class AcadRunResult
     {
         public bool Success { get; set; }
+        public bool Cancelled { get; set; }
         public int ExitCode { get; set; }
         public string OutputDwgPath { get; set; } = string.Empty;
         public string ReportJsonPath { get; set; } = string.Empty;
         public string StdOut { get; set; } = string.Empty;
         public string ErrorMessage { get; set; } = string.Empty;
+    }
+
+    public readonly struct BuildProgress
+    {
+        public readonly int DoneItems;
+        public readonly int TotalItems;
+        public readonly int TotalSolids;
+        public readonly int ClonedSolids;
+        public readonly int FallbackMeshes;
+
+        public BuildProgress(int done, int total, int solids, int cloned, int meshes)
+        {
+            DoneItems = done;
+            TotalItems = total;
+            TotalSolids = solids;
+            ClonedSolids = cloned;
+            FallbackMeshes = meshes;
+        }
     }
 
     /// <summary>
@@ -42,13 +62,12 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 if (File.Exists(c)) return c;
             }
 
-            // Scan Program Files\Autodesk for any AutoCAD* installation
             string autodeskRoot = @"C:\Program Files\Autodesk";
             if (Directory.Exists(autodeskRoot))
             {
                 string[] dirs = Directory.GetDirectories(autodeskRoot, "AutoCAD*");
                 Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
-                Array.Reverse(dirs); // Prefer newest version
+                Array.Reverse(dirs);
                 foreach (string d in dirs)
                 {
                     string exe = Path.Combine(d, "accoreconsole.exe");
@@ -88,7 +107,9 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             string? acCoreConsolePath = null,
             string? workerDllPath = null,
             Action<string>? progressLog = null,
-            int timeoutMs = 600_000)
+            Action<BuildProgress>? onProgress = null,
+            CancellationToken cancellationToken = default,
+            int timeoutMs = 1_800_000)
         {
             string? exe = FindAcCoreConsole(acCoreConsolePath);
             if (exe == null)
@@ -116,7 +137,6 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             string scriptPath = Path.Combine(tempDir, "build.scr");
             reportJsonPath ??= Path.ChangeExtension(outputDwgPath, ".report.json");
 
-            // Use forward slashes in NETLOAD path for AutoCAD script parser safety
             string dllForScript = dll.Replace('\\', '/');
             string scriptContent =
                 "SECURELOAD\r\n" +
@@ -159,6 +179,17 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     string clean = e.Data.Replace("\0", string.Empty);
                     if (clean.Length == 0) return;
                     stdout.AppendLine(clean);
+
+                    int progIdx = clean.IndexOf("[PROG] ", StringComparison.Ordinal);
+                    if (progIdx >= 0)
+                    {
+                        if (TryParseProgress(clean.Substring(progIdx + 7).Trim(), out BuildProgress bp))
+                        {
+                            onProgress?.Invoke(bp);
+                        }
+                        return;
+                    }
+
                     if (clean.Contains("[NWD2DWG]"))
                         progressLog?.Invoke(clean.Trim());
                 };
@@ -173,20 +204,35 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
 
-                bool finished = proc.WaitForExit(timeoutMs);
-                if (!finished)
+                var sw = Stopwatch.StartNew();
+                while (!proc.WaitForExit(200))
                 {
-                    try { proc.Kill(); } catch { }
-                    return new AcadRunResult
+                    if (cancellationToken.IsCancellationRequested)
                     {
-                        Success = false,
-                        ExitCode = -1,
-                        StdOut = stdout.ToString(),
-                        ErrorMessage = $"AutoCAD Core Console excedió el tiempo límite ({timeoutMs / 1000} s)."
-                    };
+                        try { proc.Kill(); } catch { }
+                        return new AcadRunResult
+                        {
+                            Success = false,
+                            Cancelled = true,
+                            ExitCode = -2,
+                            StdOut = stdout.ToString(),
+                            ErrorMessage = "Exportación cancelada por el usuario."
+                        };
+                    }
+
+                    if (sw.ElapsedMilliseconds >= timeoutMs)
+                    {
+                        try { proc.Kill(); } catch { }
+                        return new AcadRunResult
+                        {
+                            Success = false,
+                            ExitCode = -1,
+                            StdOut = stdout.ToString(),
+                            ErrorMessage = $"AutoCAD Core Console excedió el tiempo límite ({timeoutMs / 1000} s)."
+                        };
+                    }
                 }
 
-                // Wait for async stdout drain
                 proc.WaitForExit();
 
                 string fullOut = stdout.ToString();
@@ -206,6 +252,27 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             {
                 try { Directory.Delete(tempDir, true); } catch { }
             }
+        }
+
+        private static bool TryParseProgress(string payload, out BuildProgress bp)
+        {
+            bp = default;
+            // Format: done/total|solids|cloned|meshes
+            string[] parts = payload.Split('|');
+            if (parts.Length < 4) return false;
+            string[] frac = parts[0].Split('/');
+            if (frac.Length != 2) return false;
+
+            if (int.TryParse(frac[0], out int done) &&
+                int.TryParse(frac[1], out int total) &&
+                int.TryParse(parts[1], out int solids) &&
+                int.TryParse(parts[2], out int cloned) &&
+                int.TryParse(parts[3], out int meshes))
+            {
+                bp = new BuildProgress(done, total, solids, cloned, meshes);
+                return true;
+            }
+            return false;
         }
     }
 }

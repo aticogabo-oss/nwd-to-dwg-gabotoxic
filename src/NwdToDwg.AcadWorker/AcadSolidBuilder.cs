@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.Geometry;
 using NwdToDwg.Core.Format;
@@ -9,16 +11,56 @@ namespace NwdToDwg.AcadWorker
 {
     public static class AcadSolidBuilder
     {
-        private const int MaxOptimizeTriangles = 1500;
-        private const int MaxSolidMeshTriangles = 4000;
-        private const int MaxThickenTriangles = 128;
+        private const int MaxOptimizeTriangles = 300;
+        private const int MaxSolidMeshTriangles = 3000;
+        private const int MaxThickenTriangles = 64;
+        private const int MaxCachedTemplates = 4000;
+
+        private readonly struct ShapeKey : IEquatable<ShapeKey>
+        {
+            public readonly int VertCount;
+            public readonly int TriCount;
+            public readonly ulong Hash1;
+            public readonly ulong Hash2;
+
+            public ShapeKey(int vc, int tc, ulong h1, ulong h2)
+            {
+                VertCount = vc;
+                TriCount = tc;
+                Hash1 = h1;
+                Hash2 = h2;
+            }
+
+            public bool Equals(ShapeKey other) =>
+                VertCount == other.VertCount && TriCount == other.TriCount &&
+                Hash1 == other.Hash1 && Hash2 == other.Hash2;
+
+            public override bool Equals(object? obj) => obj is ShapeKey k && Equals(k);
+
+            public override int GetHashCode() => HashCode.Combine(VertCount, TriCount, Hash1, Hash2);
+        }
+
+        private sealed class PreparedShell
+        {
+            public RepairedShell Shell = null!;
+            public Vec3 LocalOrigin;
+            public DetectedPrimitive? Primitive;
+            public ShapeKey? ShapeKey;
+        }
+
+        private sealed class PreparedItem
+        {
+            public ExtractedItem Item = null!;
+            public List<PreparedShell> Shells = new List<PreparedShell>();
+            public string? RepairError;
+        }
 
         public static ConversionReport BuildDwgFromPackage(
             ScenePackage pkg,
             string outputDwgPath,
             Action<string>? log = null)
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var sw = Stopwatch.StartNew();
             var options = pkg.Options ?? new ExportOptions();
             var report = new ConversionReport
             {
@@ -30,6 +72,66 @@ namespace NwdToDwg.AcadWorker
 
             double weldTol = options.GetWeldToleranceInTargetUnits();
             double thickenDist = Math.Max(options.GetThickenThicknessInTargetUnits(), 1e-4);
+
+            // Stage 1: Multi-core CPU mesh repair, splitting, primitive detection & shape hashing
+            var prepSw = Stopwatch.StartNew();
+            var prepared = new PreparedItem[pkg.Items.Count];
+            log?.Invoke($"Reparando mallas y detectando primitivas en paralelo ({Environment.ProcessorCount} núcleos)...");
+
+            Parallel.For(0, pkg.Items.Count, itemIdx =>
+            {
+                ExtractedItem item = pkg.Items[itemIdx];
+                var pi = new PreparedItem { Item = item };
+                prepared[itemIdx] = pi;
+
+                if (item.Vertices.Count < 3 || item.Triangles.Count == 0)
+                    return;
+
+                try
+                {
+                    var shells = MeshRepairer.RepairAndSplit(
+                        item.Vertices,
+                        item.Triangles,
+                        weldTol,
+                        options.MaxHoleFillEdges);
+
+                    for (int s = 0; s < shells.Count; s++)
+                    {
+                        var sh = shells[s];
+                        Vec3 origin = (sh.MinBounds + sh.MaxBounds) * 0.5;
+                        DetectedPrimitive? prim = (options.DetectAnalyticPrimitives && sh.IsClosedWatertight)
+                            ? PrimitiveDetector.Detect(sh)
+                            : null;
+
+                        ShapeKey? key = (prim == null && sh.IsClosedWatertight && sh.Triangles.Count <= MaxSolidMeshTriangles)
+                            ? ComputeShapeKey(sh, origin, weldTol)
+                            : (ShapeKey?)null;
+
+                        pi.Shells.Add(new PreparedShell
+                        {
+                            Shell = sh,
+                            LocalOrigin = origin,
+                            Primitive = prim,
+                            ShapeKey = key
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    pi.RepairError = ex.Message;
+                }
+            });
+
+            prepSw.Stop();
+            int totalShellsPlanned = 0;
+            for (int i = 0; i < prepared.Length; i++)
+                totalShellsPlanned += prepared[i].Shells.Count;
+
+            log?.Invoke($"Preprocesamiento completado en {prepSw.Elapsed.TotalSeconds:F2} s ({totalShellsPlanned} cuerpos detectados). Construyendo 3D Solids en AutoCAD...");
+
+            // Stage 2: Build ACIS Solid3d entities centered at local (0,0,0) and displace to world/UTM coordinates
+            var solidCache = new Dictionary<ShapeKey, Solid3d>();
+            var failedKeys = new HashSet<ShapeKey>();
 
             using var db = new Database(buildDefaultDrawing: true, noDocument: true);
             Database prevWorkingDb = HostApplicationServices.WorkingDatabase;
@@ -43,53 +145,36 @@ namespace NwdToDwg.AcadWorker
                     : MeasurementValue.Metric;
 
                 var layerMgr = new LayerManager();
+                var progressSw = Stopwatch.StartNew();
+                int lastLoggedItem = 0;
 
                 using (Transaction tr = db.TransactionManager.StartTransaction())
                 {
                     var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
                     var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
 
-                    for (int itemIdx = 0; itemIdx < pkg.Items.Count; itemIdx++)
+                    for (int itemIdx = 0; itemIdx < prepared.Length; itemIdx++)
                     {
-                        ExtractedItem item = pkg.Items[itemIdx];
-                        if (item.Vertices.Count < 3 || item.Triangles.Count == 0)
-                            continue;
+                        PreparedItem pi = prepared[itemIdx];
+                        ExtractedItem item = pi.Item;
 
-                        List<RepairedShell> shells;
-                        try
-                        {
-                            shells = MeshRepairer.RepairAndSplit(
-                                item.Vertices,
-                                item.Triangles,
-                                weldTol,
-                                options.MaxHoleFillEdges);
-                        }
-                        catch (Exception ex)
+                        if (pi.RepairError != null)
                         {
                             report.FailedShells++;
-                            report.Warnings.Add($"Error reparando '{item.Name}': {ex.Message}");
+                            if (report.Warnings.Count < 100)
+                                report.Warnings.Add($"Error reparando '{item.Name}': {pi.RepairError}");
                             continue;
                         }
 
-                        foreach (var shell in shells)
+                        for (int sIdx = 0; sIdx < pi.Shells.Count; sIdx++)
                         {
+                            PreparedShell ps = pi.Shells[sIdx];
+                            RepairedShell shell = ps.Shell;
                             report.TotalShellsProcessed++;
                             report.HolesFilled += shell.HolesFilled;
 
-                            if (shell.Triangles.Count >= 500 || !shell.IsClosedWatertight)
-                            {
-                                log?.Invoke($"[{itemIdx + 1}/{pkg.Items.Count}] Procesando '{item.Name}' ({shell.Triangles.Count} tris, closed={shell.IsClosedWatertight}, bnd={shell.BoundaryEdgeCount}, nm={shell.NonManifoldEdgeCount})...");
-                            }
-
-                            var shellSw = System.Diagnostics.Stopwatch.StartNew();
-                            Entity? created = TryConvertShell(shell, item, options, thickenDist, report, out bool isFallbackMesh);
-                            shellSw.Stop();
-
-                            if (shellSw.ElapsedMilliseconds > 250 || report.TotalShellsProcessed <= 15 || report.TotalShellsProcessed % 50 == 0)
-                            {
-                                log?.Invoke($"[{itemIdx + 1}/{pkg.Items.Count}] '{item.Name}' ({shell.Triangles.Count} tris, closed={shell.IsClosedWatertight}, bnd={shell.BoundaryEdgeCount}) -> {created?.GetType().Name ?? "skip"} ({shellSw.ElapsedMilliseconds} ms)");
-                            }
-
+                            Entity? created = TryConvertShell(
+                                ps, item, options, thickenDist, solidCache, failedKeys, report, out bool isFallbackMesh);
                             if (created == null)
                                 continue;
 
@@ -105,8 +190,18 @@ namespace NwdToDwg.AcadWorker
                                 if (!created.IsDisposed && created.ObjectId.IsNull)
                                     created.Dispose();
                                 report.FailedShells++;
-                                report.Warnings.Add($"Error agregando entidad '{item.Name}' al DWG: {ex.Message}");
+                                if (report.Warnings.Count < 100)
+                                    report.Warnings.Add($"Error agregando entidad '{item.Name}' al DWG: {ex.Message}");
                             }
+                        }
+
+                        int doneItems = itemIdx + 1;
+                        if (doneItems == prepared.Length ||
+                            (doneItems - lastLoggedItem >= 25 && progressSw.ElapsedMilliseconds >= 400))
+                        {
+                            lastLoggedItem = doneItems;
+                            progressSw.Restart();
+                            log?.Invoke($"[PROG] {doneItems}/{prepared.Length}|{report.TotalSolids3D}|{report.ClonedSolids}|{report.FallbackMeshes}");
                         }
                     }
 
@@ -133,6 +228,7 @@ namespace NwdToDwg.AcadWorker
                     _ => DwgVersion.AC1032 // AutoCAD 2018-2027 native format
                 };
 
+                log?.Invoke($"Guardando archivo DWG: {outputDwgPath}...");
                 db.SaveAs(outputDwgPath, dwgVer);
 
                 sw.Stop();
@@ -142,57 +238,107 @@ namespace NwdToDwg.AcadWorker
             }
             finally
             {
+                foreach (var tpl in solidCache.Values)
+                {
+                    try { tpl.Dispose(); } catch { }
+                }
                 HostApplicationServices.WorkingDatabase = prevWorkingDb;
             }
         }
 
         private static Entity? TryConvertShell(
-            RepairedShell shell,
+            PreparedShell ps,
             ExtractedItem item,
             ExportOptions options,
             double thickenDist,
+            Dictionary<ShapeKey, Solid3d> solidCache,
+            HashSet<ShapeKey> failedKeys,
             ConversionReport report,
             out bool isFallbackMesh)
         {
             isFallbackMesh = false;
+            RepairedShell shell = ps.Shell;
+            Vec3 origin = ps.LocalOrigin;
 
-            // 1. Exact Analytic Primitive fast path (smooth true ACIS boxes & cylinders/cones)
-            if (options.DetectAnalyticPrimitives && shell.IsClosedWatertight)
+            // 1. Exact Analytic Primitive fast path (built at origin, transformed to world/UTM)
+            if (ps.Primitive != null)
             {
-                DetectedPrimitive? prim = PrimitiveDetector.Detect(shell);
-                if (prim != null)
+                Solid3d? primSolid = TryCreateAnalyticPrimitive(ps.Primitive);
+                if (primSolid != null)
                 {
-                    Solid3d? primSolid = TryCreateAnalyticPrimitive(prim);
-                    if (primSolid != null)
+                    if (ps.Primitive.Kind == PrimitiveKind.Box) report.AnalyticBoxSolids++;
+                    else report.AnalyticCylinderSolids++;
+                    return primSolid;
+                }
+            }
+
+            // 2. Shape-cache hit: clone pre-built origin-centered Solid3d in < 0.1 ms!
+            if (ps.ShapeKey.HasValue && solidCache.TryGetValue(ps.ShapeKey.Value, out Solid3d? cachedTemplate))
+            {
+                try
+                {
+                    if (cachedTemplate.Clone() is Solid3d cloned && !cloned.IsNull)
                     {
-                        if (prim.Kind == PrimitiveKind.Box) report.AnalyticBoxSolids++;
-                        else report.AnalyticCylinderSolids++;
-                        return primSolid;
+                        DisplaceToOrigin(cloned, origin);
+                        report.ClonedSolids++;
+                        return cloned;
+                    }
+                }
+                catch
+                {
+                    // Fall through to fresh conversion
+                }
+            }
+
+            // 3. Watertight closed manifold mesh -> origin-centered SubDMesh -> Solid3d -> displace to world/UTM
+            SubDMesh? reusableLocalMesh = null;
+            if (shell.IsClosedWatertight && shell.Triangles.Count <= MaxSolidMeshTriangles)
+            {
+                bool skipKnownBad = ps.ShapeKey.HasValue && failedKeys.Contains(ps.ShapeKey.Value);
+                if (!skipKnownBad)
+                {
+                    reusableLocalMesh = TryCreateLocalSubDMesh(shell, origin);
+                    if (reusableLocalMesh != null)
+                    {
+                        bool useOptimize = options.OptimizeCoplanarFaces && shell.Triangles.Count <= MaxOptimizeTriangles;
+                        Solid3d? localSolid = TryConvertLocalSubDMeshToSolid(reusableLocalMesh, useOptimize);
+                        if (localSolid != null)
+                        {
+                            reusableLocalMesh.Dispose();
+
+                            // Store origin-centered template in cache if repeated parts can benefit
+                            if (ps.ShapeKey.HasValue && solidCache.Count < MaxCachedTemplates)
+                            {
+                                try
+                                {
+                                    if (localSolid.Clone() is Solid3d tpl && !tpl.IsNull)
+                                        solidCache[ps.ShapeKey.Value] = tpl;
+                                }
+                                catch { }
+                            }
+
+                            DisplaceToOrigin(localSolid, origin);
+                            report.MeshConvertedSolids++;
+                            return localSolid;
+                        }
+
+                        if (ps.ShapeKey.HasValue)
+                            failedKeys.Add(ps.ShapeKey.Value);
                     }
                 }
             }
 
-            // 2. Watertight closed manifold mesh -> SubDMesh -> Solid3d
-            if (shell.IsClosedWatertight && shell.Triangles.Count <= MaxSolidMeshTriangles)
-            {
-                bool useOptimize = options.OptimizeCoplanarFaces && shell.Triangles.Count <= MaxOptimizeTriangles;
-                Solid3d? solid = TrySubDMeshToSolid(shell, useOptimize);
-                if (solid != null)
-                {
-                    report.MeshConvertedSolids++;
-                    return solid;
-                }
-            }
-
-            // 3. Fallback handling according to user preference
+            // 4. Fallback handling according to user preference
             if (options.FallbackMode == FallbackMode.StrictSolidOnly)
             {
+                reusableLocalMesh?.Dispose();
                 report.SkippedShells++;
                 return null;
             }
 
             if (options.FallbackMode == FallbackMode.BoundingBoxSolid)
             {
+                reusableLocalMesh?.Dispose();
                 Solid3d? bboxSolid = TryCreateBoundingBoxSolid(shell);
                 if (bboxSolid != null)
                 {
@@ -204,28 +350,34 @@ namespace NwdToDwg.AcadWorker
             }
 
             // FallbackMode.ThickenThenMesh:
-            // 3a. Try converting open/repaired manifold mesh into Surface and thickening it into a real Solid3d
-            //     (only when manifold and within safe ACIS offset complexity limit)
-            if (shell.IsManifold && shell.Triangles.Count <= MaxThickenTriangles)
+            // 4a. ONLY try Thicken on genuinely OPEN manifold shells (never waste time thickening already-closed shells!)
+            if (!shell.IsClosedWatertight && shell.IsManifold && shell.Triangles.Count <= MaxThickenTriangles)
             {
-                Solid3d? thickened = TryThickenShellToSolid(shell, thickenDist, options.OptimizeCoplanarFaces);
-                if (thickened != null)
+                reusableLocalMesh ??= TryCreateLocalSubDMesh(shell, origin);
+                if (reusableLocalMesh != null)
                 {
-                    report.ThickenedSolids++;
-                    return thickened;
+                    Solid3d? thickened = TryThickenLocalSubDMesh(reusableLocalMesh, thickenDist, options.OptimizeCoplanarFaces);
+                    if (thickened != null)
+                    {
+                        reusableLocalMesh.Dispose();
+                        DisplaceToOrigin(thickened, origin);
+                        report.ThickenedSolids++;
+                        return thickened;
+                    }
                 }
             }
 
-            // 3b. Last resort: keep geometry as SubDMesh on dedicated fallback layer so nothing is lost
-            SubDMesh? fallbackMesh = TryCreateSubDMesh(shell);
+            // 4b. Last resort: preserve geometry as SubDMesh on dedicated fallback layer (reusing already-built mesh!)
+            SubDMesh? fallbackMesh = reusableLocalMesh ?? TryCreateLocalSubDMesh(shell, origin);
             if (fallbackMesh != null)
             {
+                DisplaceToOrigin(fallbackMesh, origin);
                 isFallbackMesh = true;
                 report.FallbackMeshes++;
                 if (report.Warnings.Count < 100)
                 {
                     report.Warnings.Add(
-                        $"Malla abierta/no-sólida en '{item.Name}' (bordes abiertos={shell.BoundaryEdgeCount}, no-manifold={shell.NonManifoldEdgeCount}) → guardada como SubDMesh en '{options.FallbackLayerName}'.");
+                        $"Malla abierta/no-sólida en '{item.Name}' (tris={shell.Triangles.Count}, bordes={shell.BoundaryEdgeCount}, no-manifold={shell.NonManifoldEdgeCount}) → SubDMesh en '{options.FallbackLayerName}'.");
                 }
                 return fallbackMesh;
             }
@@ -236,12 +388,19 @@ namespace NwdToDwg.AcadWorker
             return null;
         }
 
+        private static void DisplaceToOrigin(Entity entity, Vec3 origin)
+        {
+            if (Math.Abs(origin.X) > 1e-12 || Math.Abs(origin.Y) > 1e-12 || Math.Abs(origin.Z) > 1e-12)
+            {
+                entity.TransformBy(Matrix3d.Displacement(new Vector3d(origin.X, origin.Y, origin.Z)));
+            }
+        }
+
         private static Solid3d? TryCreateAnalyticPrimitive(DetectedPrimitive prim)
         {
             try
             {
                 var solid = new Solid3d();
-                solid.SetDatabaseDefaults();
 
                 Vec3 ax = prim.AxisX;
                 Vec3 ay = prim.AxisY;
@@ -257,7 +416,6 @@ namespace NwdToDwg.AcadWorker
                     double rTop = prim.TopRadius;
                     if (rBot < 1e-6 && rTop > 1e-6)
                     {
-                        // Flip so bottom radius is > 0 (required by CreateFrustum)
                         double tmp = rBot; rBot = rTop; rTop = tmp;
                         az = -az;
                         ay = -ay;
@@ -299,7 +457,11 @@ namespace NwdToDwg.AcadWorker
             }
         }
 
-        private static SubDMesh? TryCreateSubDMesh(RepairedShell shell)
+        /// <summary>
+        /// Builds a SubDMesh centered at (0,0,0) by subtracting localOrigin.
+        /// Essential for UTM coordinates (~1e9 mm) where ACIS precision degrades far from origin.
+        /// </summary>
+        private static SubDMesh? TryCreateLocalSubDMesh(RepairedShell shell, Vec3 localOrigin)
         {
             try
             {
@@ -307,7 +469,7 @@ namespace NwdToDwg.AcadWorker
                 for (int i = 0; i < shell.Vertices.Count; i++)
                 {
                     Vec3 v = shell.Vertices[i];
-                    pts.Add(new Point3d(v.X, v.Y, v.Z));
+                    pts.Add(new Point3d(v.X - localOrigin.X, v.Y - localOrigin.Y, v.Z - localOrigin.Z));
                 }
 
                 var faces = new Int32Collection();
@@ -321,7 +483,6 @@ namespace NwdToDwg.AcadWorker
                 }
 
                 var mesh = new SubDMesh();
-                mesh.SetDatabaseDefaults();
                 mesh.SetSubDMesh(pts, faces, 0);
                 return mesh;
             }
@@ -331,26 +492,22 @@ namespace NwdToDwg.AcadWorker
             }
         }
 
-        private static Solid3d? TrySubDMeshToSolid(RepairedShell shell, bool optimize)
+        private static Solid3d? TryConvertLocalSubDMeshToSolid(SubDMesh localMesh, bool optimize)
         {
-            using SubDMesh? mesh = TryCreateSubDMesh(shell);
-            if (mesh == null) return null;
-
             try
             {
-                Solid3d solid = mesh.ConvertToSolid(false, optimize);
+                Solid3d solid = localMesh.ConvertToSolid(false, optimize);
                 if (solid != null && !solid.IsNull)
                     return solid;
                 solid?.Dispose();
             }
             catch
             {
-                // Retry without coplanar optimization if ACIS face merging threw on sliver faces
                 if (optimize)
                 {
                     try
                     {
-                        Solid3d solid = mesh.ConvertToSolid(false, false);
+                        Solid3d solid = localMesh.ConvertToSolid(false, false);
                         if (solid != null && !solid.IsNull)
                             return solid;
                         solid?.Dispose();
@@ -365,35 +522,18 @@ namespace NwdToDwg.AcadWorker
             return null;
         }
 
-        private static Solid3d? TryThickenShellToSolid(RepairedShell shell, double thickness, bool optimize)
+        private static Solid3d? TryThickenLocalSubDMesh(SubDMesh localMesh, double thickness, bool optimize)
         {
-            using SubDMesh? mesh = TryCreateSubDMesh(shell);
-            if (mesh == null) return null;
-
-            // First try ConvertToSolid directly in case ACIS can close it anyway
-            try
-            {
-                Solid3d direct = mesh.ConvertToSolid(false, false);
-                if (direct != null && !direct.IsNull)
-                    return direct;
-                direct?.Dispose();
-            }
-            catch
-            {
-                // Expected for open shells
-            }
-
-            // Convert to Surface, then Thicken into Solid3d
             Autodesk.AutoCAD.DatabaseServices.Surface? surf = null;
             try
             {
-                surf = mesh.ConvertToSurface(false, optimize);
+                surf = localMesh.ConvertToSurface(false, optimize);
             }
             catch
             {
                 if (optimize)
                 {
-                    try { surf = mesh.ConvertToSurface(false, false); }
+                    try { surf = localMesh.ConvertToSurface(false, false); }
                     catch { surf = null; }
                 }
             }
@@ -411,7 +551,7 @@ namespace NwdToDwg.AcadWorker
                 }
                 catch
                 {
-                    // Could not thicken (e.g., severe self-intersection)
+                    // Could not thicken
                 }
             }
 
@@ -430,7 +570,6 @@ namespace NwdToDwg.AcadWorker
                 double cz = 0.5 * (shell.MinBounds.Z + shell.MaxBounds.Z);
 
                 var solid = new Solid3d();
-                solid.SetDatabaseDefaults();
                 solid.CreateBox(sx, sy, sz);
                 solid.TransformBy(Matrix3d.Displacement(new Vector3d(cx, cy, cz)));
                 return solid;
@@ -439,6 +578,41 @@ namespace NwdToDwg.AcadWorker
             {
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Dual 64-bit FNV-1a fingerprint of an origin-centered shell for exact Solid3d cloning.
+        /// </summary>
+        private static ShapeKey ComputeShapeKey(RepairedShell shell, Vec3 origin, double tol)
+        {
+            double invStep = 1.0 / Math.Max(tol * 2.0, 1e-5);
+            ulong h1 = 14695981039346656037UL;
+            ulong h2 = 1099511628211UL ^ 0x9E3779B97F4A7C15UL;
+
+            static void Mix(ref ulong a, ref ulong b, long val)
+            {
+                ulong u = unchecked((ulong)val);
+                a = (a ^ u) * 1099511628211UL;
+                b = (b ^ (u * 0xBF58476D1CE4E5B9UL)) * 1099511628211UL;
+            }
+
+            for (int i = 0; i < shell.Vertices.Count; i++)
+            {
+                Vec3 v = shell.Vertices[i];
+                Mix(ref h1, ref h2, (long)Math.Round((v.X - origin.X) * invStep));
+                Mix(ref h1, ref h2, (long)Math.Round((v.Y - origin.Y) * invStep));
+                Mix(ref h1, ref h2, (long)Math.Round((v.Z - origin.Z) * invStep));
+            }
+
+            for (int i = 0; i < shell.Triangles.Count; i++)
+            {
+                Triangle t = shell.Triangles[i];
+                Mix(ref h1, ref h2, t.A);
+                Mix(ref h1, ref h2, t.B);
+                Mix(ref h1, ref h2, t.C);
+            }
+
+            return new ShapeKey(shell.Vertices.Count, shell.Triangles.Count, h1, h2);
         }
 
         private static UnitsValue MapUnits(UnitSystem u) => u switch

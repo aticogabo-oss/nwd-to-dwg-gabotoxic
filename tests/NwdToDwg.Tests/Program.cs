@@ -21,6 +21,7 @@ namespace NwdToDwg.Tests
 
             RunUnitTests();
             RunAcadIntegrationTest();
+            RunUtmMillimeterBenchmarkTest();
 
             Console.WriteLine($"\nResultado: {_passed} pasadas, {_failed} fallidas.");
             return _failed == 0 ? 0 : 1;
@@ -165,6 +166,139 @@ namespace NwdToDwg.Tests
             {
                 try { Directory.Delete(workDir, true); } catch { }
             }
+        }
+
+        private static void RunUtmMillimeterBenchmarkTest()
+        {
+            Console.WriteLine("\n[3] Prueba de precisión y rendimiento en COORDENADAS UTM EN MILÍMETROS (500 elementos):");
+
+            string acadExe = @"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe";
+            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            string workerDll = Path.Combine(repoRoot, "src", "NwdToDwg.AcadWorker", "bin", "Release", "net10.0-windows", "NwdToDwg.AcadWorker.dll");
+            if (!File.Exists(acadExe) || !File.Exists(workerDll)) return;
+
+            string workDir = Path.Combine(Path.GetTempPath(), $"nwd2dwg_utm_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(workDir);
+
+            string meshPath = Path.Combine(workDir, "utm500.nwdmesh");
+            string dwgPath = Path.Combine(workDir, "utm500_3dsolid.dwg");
+            string reportPath = Path.Combine(workDir, "utm500.report.json");
+            string inspectPath = Path.Combine(workDir, "utm500_inspect.json");
+
+            try
+            {
+                // Real Peru UTM coordinates in millimeters (~512 km E, ~8,543 km N, 4,150 m elev)
+                const double utmX = 512_345_000.0;
+                const double utmY = 8_543_210_000.0;
+                const double utmZ = 4_150_000.0;
+
+                var pkg = new ScenePackage
+                {
+                    SourceFilePath = "utm_plant_500.nwd",
+                    Options = new ExportOptions
+                    {
+                        TargetUnits = UnitSystem.Millimeters,
+                        LayerMode = LayerMode.NavisworksLayer,
+                        FallbackMode = FallbackMode.ThickenThenMesh,
+                        DetectAnalyticPrimitives = true,
+                        OptimizeCoplanarFaces = true,
+                        WriteXData = true
+                    }
+                };
+
+                // 200 boxes (in mm: 300 x 600 x 3000 mm)
+                for (int i = 0; i < 200; i++)
+                {
+                    var center = new Vec3(utmX + (i % 20) * 1500.0, utmY + (i / 20) * 1500.0, utmZ);
+                    var b = CreateBoxMesh(300, 600, 3000, center, rotZDeg: 25, invertWinding: true, unweld: true);
+                    pkg.Items.Add(new ExtractedItem
+                    {
+                        Id = $"box-{i}", Name = $"Bandeja_{i}", HierarchyPath = "UTM / Bandejas",
+                        LayerName = "E-TRAY", SourceFileName = "Bandejas", Color = new ColorRgba(240, 140, 20),
+                        Vertices = b.verts, Triangles = b.tris
+                    });
+                }
+
+                // 100 cylinders/pipes (in mm: R=150mm, H=4000mm)
+                for (int i = 0; i < 100; i++)
+                {
+                    var center = new Vec3(utmX + (i % 10) * 2000.0, utmY + 25000.0 + (i / 10) * 2000.0, utmZ);
+                    var c = CreateCylinderMesh(150, 4000, 24, center);
+                    pkg.Items.Add(new ExtractedItem
+                    {
+                        Id = $"pipe-{i}", Name = $"Pipe_{i}", HierarchyPath = "UTM / Piping",
+                        LayerName = "P-PIPE", SourceFileName = "Piping", Color = new ColorRgba(40, 140, 220),
+                        Vertices = c.verts, Triangles = c.tris
+                    });
+                }
+
+                // 200 identical L-brackets (testing local-origin SubDMesh.ConvertToSolid + Clone cache!)
+                for (int i = 0; i < 200; i++)
+                {
+                    var origin = new Vec3(utmX + (i % 20) * 1000.0, utmY + 60000.0 + (i / 20) * 1000.0, utmZ);
+                    var l = CreateScaledLPrismMesh(origin, 250.0);
+                    pkg.Items.Add(new ExtractedItem
+                    {
+                        Id = $"brkt-{i}", Name = $"Soporte_L_{i}", HierarchyPath = "UTM / Soportes",
+                        LayerName = "S-SUPP", SourceFileName = "Soportes", Color = new ColorRgba(220, 220, 40),
+                        Vertices = l.verts, Triangles = l.tris
+                    });
+                }
+
+                pkg.WriteToFile(meshPath);
+
+                RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_BUILD", workDir, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_INPUT"] = meshPath,
+                    ["NWD2DWG_OUTPUT"] = dwgPath,
+                    ["NWD2DWG_REPORT"] = reportPath
+                });
+
+                Assert(File.Exists(dwgPath) && File.Exists(reportPath), "UTM 500: DWG y reporte generados");
+                if (!File.Exists(reportPath)) return;
+
+                string repJson = File.ReadAllText(reportPath);
+                Console.WriteLine("  --- Reporte UTM 500 ---");
+                Console.WriteLine(repJson);
+
+                using var repDoc = JsonDocument.Parse(repJson);
+                int totalSolids = repDoc.RootElement.GetProperty("totalSolids3D").GetInt32();
+                int boxSolids = repDoc.RootElement.GetProperty("analyticBoxSolids").GetInt32();
+                int cylSolids = repDoc.RootElement.GetProperty("analyticCylinderSolids").GetInt32();
+                int clonedSolids = repDoc.RootElement.GetProperty("clonedSolids").GetInt32();
+                double elapsed = repDoc.RootElement.GetProperty("elapsedSeconds").GetDouble();
+
+                Assert(totalSolids == 500, "UTM 500: 500/500 elementos convertidos a 3D Solid (100%)", $"solids={totalSolids}");
+                Assert(boxSolids == 200, "UTM 500: 200/200 cajas detectadas analíticamente en UTM", $"boxes={boxSolids}");
+                Assert(cylSolids == 100, "UTM 500: 100/100 tuberías detectadas analíticamente en UTM", $"cyls={cylSolids}");
+                Assert(clonedSolids == 199, "UTM 500: 199/200 soportes L clonados instantáneamente desde caché", $"cloned={clonedSolids}");
+                Assert(elapsed < 10.0, $"UTM 500: tiempo total < 10 s (real: {elapsed:F2} s)", $"elapsed={elapsed:F2}s");
+
+                RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_INSPECT", workDir, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_INSPECT_FILE"] = dwgPath,
+                    ["NWD2DWG_INSPECT_OUT"] = inspectPath
+                });
+                if (File.Exists(inspectPath))
+                {
+                    using var insDoc = JsonDocument.Parse(File.ReadAllText(inspectPath));
+                    int dwgSolids = insDoc.RootElement.GetProperty("solid3dCount").GetInt32();
+                    Assert(dwgSolids == 500, "UTM 500: AutoCAD confirma exactamente 500 entidades Solid3d en el DWG", $"dwgSolids={dwgSolids}");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(workDir, true); } catch { }
+            }
+        }
+
+        private static (List<Vec3> verts, List<Triangle> tris) CreateScaledLPrismMesh(Vec3 origin, double scale)
+        {
+            var baseMesh = CreateLPrismMesh(Vec3.Zero);
+            var scaled = new List<Vec3>(baseMesh.verts.Count);
+            foreach (var v in baseMesh.verts)
+                scaled.Add(new Vec3(origin.X + v.X * scale, origin.Y + v.Y * scale, origin.Z + v.Z * scale));
+            return (scaled, baseMesh.tris);
         }
 
         private static string RunAcCoreConsole(

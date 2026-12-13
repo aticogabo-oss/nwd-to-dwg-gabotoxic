@@ -16,6 +16,7 @@ namespace NwdToDwg.Core.Format
         public int AnalyticBoxSolids { get; set; }
         public int AnalyticCylinderSolids { get; set; }
         public int MeshConvertedSolids { get; set; }
+        public int ClonedSolids { get; set; }
         public int ThickenedSolids { get; set; }
         public int BoundingBoxSolids { get; set; }
         public int FallbackMeshes { get; set; }
@@ -30,6 +31,7 @@ namespace NwdToDwg.Core.Format
             AnalyticBoxSolids +
             AnalyticCylinderSolids +
             MeshConvertedSolids +
+            ClonedSolids +
             ThickenedSolids +
             BoundingBoxSolids;
 
@@ -50,6 +52,7 @@ namespace NwdToDwg.Core.Format
             sb.AppendLine($"  • Cajas analíticas:   {AnalyticBoxSolids}");
             sb.AppendLine($"  • Cilindros/Conos:    {AnalyticCylinderSolids}");
             sb.AppendLine($"  • Mallas → 3D Solid:  {MeshConvertedSolids}");
+            sb.AppendLine($"  • Clonados (caché):   {ClonedSolids}");
             sb.AppendLine($"  • Espesor (Thicken):  {ThickenedSolids}");
             sb.AppendLine($"  • Bounding Box Solid: {BoundingBoxSolids}");
             sb.AppendLine($"Mallas de respaldo:     {FallbackMeshes}");
@@ -83,6 +86,7 @@ namespace NwdToDwg.Core.Format
             sb.AppendLine($"  \"analyticBoxSolids\": {AnalyticBoxSolids},");
             sb.AppendLine($"  \"analyticCylinderSolids\": {AnalyticCylinderSolids},");
             sb.AppendLine($"  \"meshConvertedSolids\": {MeshConvertedSolids},");
+            sb.AppendLine($"  \"clonedSolids\": {ClonedSolids},");
             sb.AppendLine($"  \"thickenedSolids\": {ThickenedSolids},");
             sb.AppendLine($"  \"boundingBoxSolids\": {BoundingBoxSolids},");
             sb.AppendLine($"  \"fallbackMeshes\": {FallbackMeshes},");

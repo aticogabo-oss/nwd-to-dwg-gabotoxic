@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using Autodesk.Navisworks.Api;
 using Autodesk.Navisworks.Api.ComApi;
 using Autodesk.Navisworks.Api.Interop.ComApi;
@@ -87,7 +88,8 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
         public static ScenePackage ExtractDocument(
             Document doc,
             ExportOptions options,
-            Action<string>? progressLog = null)
+            Action<string>? progressLog = null,
+            CancellationToken cancellationToken = default)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             options ??= new ExportOptions();
@@ -112,6 +114,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
 
             for (int idx = 0; idx < targetItems.Count; idx++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 ModelItem item = targetItems[idx];
 
                 var verts = new List<Vec3>();
