@@ -47,11 +47,8 @@ namespace NwdToDwg.AcadWorker
                     outputPath = Path.ChangeExtension(inputPath, ".dwg");
                 }
 
-                Log($"Leyendo paquete de geometría: {inputPath}");
-                ScenePackage pkg = ScenePackage.ReadFromFile(inputPath);
-                Log($"Elementos cargados: {pkg.Items.Count}. Construyendo 3D Solids en AutoCAD...");
-
-                ConversionReport report = AcadSolidBuilder.BuildDwgFromPackage(pkg, outputPath!, Log);
+                Log($"Leyendo paquete de geometría (streaming): {inputPath}");
+                ConversionReport report = AcadSolidBuilder.BuildDwgFromMeshFile(inputPath!, outputPath!, Log);
 
                 if (!string.IsNullOrWhiteSpace(reportPath))
                 {

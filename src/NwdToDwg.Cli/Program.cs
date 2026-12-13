@@ -109,9 +109,8 @@ namespace NwdToDwg.Cli
 
                 Console.WriteLine($"[2/2] Construyendo 3D Solids en AutoCAD Core Console → {outputDwg}");
                 string reportPath = Path.ChangeExtension(outputDwg, ".report.json");
-                var loadedPkg = NwdToDwg.Core.Format.ScenePackage.ReadFromFile(tempMesh);
-                AcadRunResult res = AcadConsoleRunner.BuildDwgParallel(
-                    loadedPkg,
+                AcadRunResult res = AcadConsoleRunner.BuildDwgFromMeshFileStreaming(
+                    tempMesh,
                     outputDwg,
                     workers,
                     reportPath,

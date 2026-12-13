@@ -156,6 +156,9 @@ namespace NwdToDwg.Core.Geometry
         public string FallbackLayerName { get; set; } = "NWD_FALLBACK_MESH";
         public bool WriteXData { get; set; } = true;
         public int DwgVersionYear { get; set; } = 2018;
+        public int MaxSolidMeshTriangles { get; set; } = 400;
+        public int MaxOptimizeTriangles { get; set; } = 80;
+        public bool SplitBySourceFile { get; set; } = false;
 
         public double MetersToTargetUnits(double meters)
         {

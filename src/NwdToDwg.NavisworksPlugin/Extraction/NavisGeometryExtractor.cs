@@ -12,6 +12,20 @@ using NwdToDwg.Core.Geometry;
 
 namespace NwdToDwg.NavisworksPlugin.Extraction
 {
+    public sealed class ExtractedChunkInfo
+    {
+        public string GroupName { get; set; } = string.Empty;
+        public string MeshFilePath { get; set; } = string.Empty;
+        public int ItemCount { get; set; }
+    }
+
+    public sealed class StreamingExtractionResult
+    {
+        public int TotalItemsExtracted { get; set; }
+        public double ElapsedSeconds { get; set; }
+        public List<ExtractedChunkInfo> Chunks { get; set; } = new List<ExtractedChunkInfo>();
+    }
+
     public static class NavisGeometryExtractor
     {
         private sealed class CollectedNode
@@ -144,15 +158,45 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             CancellationToken cancellationToken = default,
             Action<int, int>? onExtractProgress = null)
         {
+            string tmp = Path.Combine(Path.GetTempPath(), $"nwd2dwg_mem_{Guid.NewGuid():N}.nwdmesh");
+            try
+            {
+                var optCopy = options ?? new ExportOptions();
+                bool oldSplit = optCopy.SplitBySourceFile;
+                optCopy.SplitBySourceFile = false;
+                var res = ExtractToDiskStreaming(doc, optCopy, Path.GetDirectoryName(tmp)!, Path.GetFileNameWithoutExtension(tmp), progressLog, cancellationToken, onExtractProgress);
+                optCopy.SplitBySourceFile = oldSplit;
+                if (res.Chunks.Count > 0 && File.Exists(res.Chunks[0].MeshFilePath))
+                    return ScenePackage.ReadFromFile(res.Chunks[0].MeshFilePath);
+                return new ScenePackage { SourceFilePath = doc.FileName ?? string.Empty, Options = optCopy };
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Zero-RAM streaming extraction directly to .nwdmesh file(s) on disk.
+        /// Reuses a single vertex/triangle buffer across the entire model so Navisworks peak RAM
+        /// stays flat even on 150,000+ element mine models on 16 GB machines.
+        /// </summary>
+        public static StreamingExtractionResult ExtractToDiskStreaming(
+            Document doc,
+            ExportOptions options,
+            string outputTempDir,
+            string baseFileName,
+            Action<string>? progressLog = null,
+            CancellationToken cancellationToken = default,
+            Action<int, int>? onExtractProgress = null,
+            Action<string>? onStatusText = null)
+        {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             options ??= new ExportOptions();
+            Directory.CreateDirectory(outputTempDir);
 
             var totalSw = Stopwatch.StartNew();
-            var pkg = new ScenePackage
-            {
-                SourceFilePath = doc.FileName ?? string.Empty,
-                Options = options
-            };
+            var result = new StreamingExtractionResult();
 
             double metersPerDocUnit = UnitsToMeters(doc.Units);
             double scaleToTarget = options.MetersToTargetUnits(metersPerDocUnit);
@@ -164,140 +208,201 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             {
                 sectionBox = SectionBoxReader.TryGetActiveSectionBox(doc);
                 if (sectionBox != null)
-                {
                     progressLog?.Invoke($"Caja de Sección activa detectada: {sectionBox}");
-                }
                 else
-                {
                     progressLog?.Invoke("AVISO: No hay Caja de Sección activa; se exportarán todos los elementos visibles.");
-                }
             }
 
             var collectSw = Stopwatch.StartNew();
-            var targetNodes = CollectGeometryNodes(doc, options, sectionBox, cancellationToken);
+            var scanUiSw = Stopwatch.StartNew();
+            var targetNodes = CollectGeometryNodes(doc, options, sectionBox, cancellationToken, foundCount =>
+            {
+                if (scanUiSw.ElapsedMilliseconds >= 250)
+                {
+                    scanUiSw.Restart();
+                    onStatusText?.Invoke($"Paso 1/2: Escaneando árbol de Navisworks ({foundCount:N0} elementos encontrados)...");
+                }
+            });
             collectSw.Stop();
 
-            progressLog?.Invoke($"Elementos seleccionados: {targetNodes.Count:N0} (escaneo de árbol en {collectSw.Elapsed.TotalSeconds:F2} s)");
+            progressLog?.Invoke($"Elementos seleccionados: {targetNodes.Count:N0} (escaneo en {collectSw.Elapsed.TotalSeconds:F2} s)");
             onExtractProgress?.Invoke(0, targetNodes.Count);
 
+            if (targetNodes.Count == 0)
+                return result;
+
+            var writers = new Dictionary<string, StreamingSceneWriter>(StringComparer.OrdinalIgnoreCase);
             var callback = new TriangleCollectorCallback();
             var instanceGroups = new InstanceGroups();
             var mBuf = new double[16];
+
+            // Reusable buffers -> ZERO GB-scale heap accumulation inside Navisworks!
+            var verts = new List<Vec3>(256);
+            var tris = new List<Triangle>(128);
+            var reusableItem = new ExtractedItem { Vertices = verts, Triangles = tris };
+
             var uiSw = Stopwatch.StartNew();
             int extractedCount = 0;
             int reusedInstances = 0;
 
-            for (int idx = 0; idx < targetNodes.Count; idx++)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                CollectedNode node = targetNodes[idx];
-                ModelItem item = node.Item;
-
-                var verts = new List<Vec3>(48);
-                var tris = new List<Triangle>(24);
-
-                InwOaPath? oaPath = null;
-                try
+                for (int idx = 0; idx < targetNodes.Count; idx++)
                 {
-                    oaPath = ComApiBridge.ToInwOaPath(item);
-                    if (oaPath is InwOaPath3 path3)
-                    {
-                        List<InwOaFragment3> ownFrags = instanceGroups.GetOwnFragments(path3, out var sharedGroup);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CollectedNode node = targetNodes[idx];
+                    ModelItem item = node.Item;
 
-                        if (sharedGroup != null && ownFrags.Count == 1)
+                    verts.Clear();
+                    tris.Clear();
+
+                    InwOaPath? oaPath = null;
+                    try
+                    {
+                        oaPath = ComApiBridge.ToInwOaPath(item);
+                        if (oaPath is InwOaPath3 path3)
                         {
-                            InwOaFragment3 frag = ownFrags[0];
-                            if (!sharedGroup.MeshExtracted)
+                            List<InwOaFragment3> ownFrags = instanceGroups.GetOwnFragments(path3, out var sharedGroup);
+
+                            if (sharedGroup != null && ownFrags.Count == 1)
                             {
-                                var localVerts = new List<Vec3>(48);
-                                var localTris = new List<Triangle>(24);
-                                callback.Reset(localVerts, localTris, localOnly: true);
-                                frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
-                                sharedGroup.CachedLocalMesh = localTris.Count > 0
-                                    ? new LocalMeshData(localVerts, localTris)
-                                    : null;
-                                sharedGroup.MeshExtracted = true;
+                                InwOaFragment3 frag = ownFrags[0];
+                                if (!sharedGroup.MeshExtracted)
+                                {
+                                    var localVerts = new List<Vec3>(48);
+                                    var localTris = new List<Triangle>(24);
+                                    callback.Reset(localVerts, localTris, localOnly: true);
+                                    frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
+                                    sharedGroup.CachedLocalMesh = localTris.Count > 0
+                                        ? new LocalMeshData(localVerts, localTris)
+                                        : null;
+                                    sharedGroup.MeshExtracted = true;
+                                }
+                                else
+                                {
+                                    reusedInstances++;
+                                }
+
+                                if (sharedGroup.CachedLocalMesh != null)
+                                {
+                                    InwLTransform3f3? lcs = null;
+                                    try
+                                    {
+                                        lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
+                                        TriangleCollectorCallback.ReadMatrix(lcs, mBuf, out bool flip);
+                                        TransformLocalMesh(sharedGroup.CachedLocalMesh, mBuf, scaleToTarget, flip, verts, tris);
+                                    }
+                                    finally
+                                    {
+                                        ReleaseCom(lcs);
+                                    }
+                                }
                             }
                             else
                             {
-                                reusedInstances++;
-                            }
-
-                            if (sharedGroup.CachedLocalMesh != null)
-                            {
-                                InwLTransform3f3? lcs = null;
-                                try
+                                callback.Reset(verts, tris, localOnly: false);
+                                for (int f = 0; f < ownFrags.Count; f++)
                                 {
-                                    lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
-                                    TriangleCollectorCallback.ReadMatrix(lcs, mBuf, out bool flip);
-                                    TransformLocalMesh(sharedGroup.CachedLocalMesh, mBuf, scaleToTarget, flip, verts, tris);
-                                }
-                                finally
-                                {
-                                    ReleaseCom(lcs);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            callback.Reset(verts, tris, localOnly: false);
-                            for (int f = 0; f < ownFrags.Count; f++)
-                            {
-                                InwOaFragment3 frag = ownFrags[f];
-                                InwLTransform3f3? lcs = null;
-                                try
-                                {
-                                    lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
-                                    callback.SetTransform(lcs, scaleToTarget);
-                                    frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
-                                }
-                                finally
-                                {
-                                    ReleaseCom(lcs);
+                                    InwOaFragment3 frag = ownFrags[f];
+                                    InwLTransform3f3? lcs = null;
+                                    try
+                                    {
+                                        lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
+                                        callback.SetTransform(lcs, scaleToTarget);
+                                        frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
+                                    }
+                                    finally
+                                    {
+                                        ReleaseCom(lcs);
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                catch (Exception ex)
-                {
-                    if (extractedCount < 20)
-                        progressLog?.Invoke($"Advertencia extrayendo '{node.Name}': {ex.Message}");
-                    continue;
-                }
-                finally
-                {
-                    ReleaseCom(oaPath);
-                }
-
-                if (verts.Count >= 3 && tris.Count > 0)
-                {
-                    pkg.Items.Add(new ExtractedItem
+                    catch (Exception ex)
                     {
-                        Id = item.InstanceGuid.ToString(),
-                        Name = node.Name,
-                        HierarchyPath = node.HierarchyPath,
-                        LayerName = node.LayerName,
-                        SourceFileName = node.SourceFileName,
-                        Color = ResolveColor(item),
-                        Vertices = verts,
-                        Triangles = tris
-                    });
-                    extractedCount++;
+                        if (extractedCount < 20)
+                            progressLog?.Invoke($"Advertencia extrayendo '{node.Name}': {ex.Message}");
+                        continue;
+                    }
+                    finally
+                    {
+                        ReleaseCom(oaPath);
+                    }
+
+                    if (verts.Count >= 3 && tris.Count > 0)
+                    {
+                        reusableItem.Id = item.InstanceGuid.ToString();
+                        reusableItem.Name = node.Name;
+                        reusableItem.HierarchyPath = node.HierarchyPath;
+                        reusableItem.LayerName = node.LayerName;
+                        reusableItem.SourceFileName = node.SourceFileName;
+                        reusableItem.Color = ResolveColor(item);
+
+                        string groupKey = options.SplitBySourceFile
+                            ? SanitizeFileName(string.IsNullOrWhiteSpace(node.SourceFileName) ? "Modelo" : node.SourceFileName)
+                            : baseFileName;
+
+                        if (!writers.TryGetValue(groupKey, out var writer))
+                        {
+                            string meshFile = Path.Combine(outputTempDir, groupKey + ".nwdmesh");
+                            writer = new StreamingSceneWriter(meshFile, doc.FileName ?? string.Empty, options);
+                            writers[groupKey] = writer;
+                        }
+
+                        writer.WriteItem(reusableItem);
+                        extractedCount++;
+                    }
+
+                    // Keep buffers from staying huge after an occasional 50k-triangle terrain item
+                    if (verts.Capacity > 65536) { verts.Clear(); verts.TrimExcess(); }
+                    if (tris.Capacity > 32768) { tris.Clear(); tris.TrimExcess(); }
+
+                    if (uiSw.ElapsedMilliseconds >= 250 || idx == targetNodes.Count - 1)
+                    {
+                        uiSw.Restart();
+                        onExtractProgress?.Invoke(idx + 1, targetNodes.Count);
+                    }
                 }
 
-                if (uiSw.ElapsedMilliseconds >= 250 || idx == targetNodes.Count - 1)
+                foreach (var kv in writers)
                 {
-                    uiSw.Restart();
-                    onExtractProgress?.Invoke(idx + 1, targetNodes.Count);
+                    kv.Value.Complete();
+                    result.Chunks.Add(new ExtractedChunkInfo
+                    {
+                        GroupName = kv.Key,
+                        MeshFilePath = kv.Value.FilePath,
+                        ItemCount = kv.Value.ItemCount
+                    });
+                }
+            }
+            finally
+            {
+                foreach (var w in writers.Values)
+                {
+                    try { w.Dispose(); } catch { }
                 }
             }
 
             totalSw.Stop();
+            result.TotalItemsExtracted = extractedCount;
+            result.ElapsedSeconds = totalSw.Elapsed.TotalSeconds;
             progressLog?.Invoke(
-                $"Extracción completada: {pkg.Items.Count:N0} elementos en {totalSw.Elapsed.TotalSeconds:F2} s " +
-                $"(instancias reutilizadas: {reusedInstances:N0}, fragmentos duplicados evitados: {instanceGroups.ForeignFragmentsSkipped:N0}).");
-            return pkg;
+                $"Extracción streaming completada: {extractedCount:N0} elementos en {totalSw.Elapsed.TotalSeconds:F2} s " +
+                $"({result.Chunks.Count} paquete(s) en disco · instancias reutilizadas: {reusedInstances:N0} · duplicados evitados: {instanceGroups.ForeignFragmentsSkipped:N0}).");
+            return result;
+        }
+
+        private static string SanitizeFileName(string raw)
+        {
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new System.Text.StringBuilder(raw.Length);
+            foreach (char ch in raw.Trim())
+            {
+                sb.Append(Array.IndexOf(invalid, ch) >= 0 ? '_' : ch);
+            }
+            string s = sb.ToString().Trim('_', ' ');
+            return string.IsNullOrEmpty(s) ? "Modelo" : (s.Length > 80 ? s.Substring(0, 80) : s);
         }
 
         private static void TransformLocalMesh(
@@ -352,7 +457,8 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             Document doc,
             ExportOptions options,
             SectionBoxBounds? sectionBox,
-            CancellationToken ct)
+            CancellationToken ct,
+            Action<int>? onFoundProgress = null)
         {
             var result = new List<CollectedNode>();
             var visited = new HashSet<ModelItem>();
@@ -366,7 +472,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     string initLayer = ResolveInitialAncestorLayer(sel);
                     string initSrc = ResolveInitialAncestorSourceFile(sel);
                     string initPath = options.WriteXData ? BuildAncestorPath(sel.Parent) : string.Empty;
-                    Traverse(sel, skipHidden, sectionBox, options.WriteXData, initLayer, initSrc, initPath, visited, result, ct);
+                    Traverse(sel, skipHidden, sectionBox, options.WriteXData, initLayer, initSrc, initPath, visited, result, ct, onFoundProgress);
                 }
             }
             else
@@ -377,7 +483,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     string src = root.Model != null && !string.IsNullOrWhiteSpace(root.Model.FileName)
                         ? Path.GetFileNameWithoutExtension(root.Model.FileName)
                         : "NWD_MODEL";
-                    Traverse(root, skipHidden, sectionBox, options.WriteXData, "0", src, string.Empty, visited, result, ct);
+                    Traverse(root, skipHidden, sectionBox, options.WriteXData, "0", src, string.Empty, visited, result, ct, onFoundProgress);
                 }
             }
 
@@ -394,7 +500,8 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             string parentPath,
             HashSet<ModelItem> visited,
             List<CollectedNode> output,
-            CancellationToken ct)
+            CancellationToken ct,
+            Action<int>? onFoundProgress)
         {
             if (item == null) return;
             if (skipHidden && item.IsHidden) return;
@@ -454,6 +561,8 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                         SourceFileName = curSource,
                         HierarchyPath = curPath
                     });
+                    if ((output.Count & 511) == 0)
+                        onFoundProgress?.Invoke(output.Count);
                 }
                 return;
             }
@@ -461,7 +570,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             foreach (ModelItem child in item.Children)
             {
                 ct.ThrowIfCancellationRequested();
-                Traverse(child, skipHidden, sectionBox, buildPath, curLayer, curSource, curPath, visited, output, ct);
+                Traverse(child, skipHidden, sectionBox, buildPath, curLayer, curSource, curPath, visited, output, ct, onFoundProgress);
             }
         }
 

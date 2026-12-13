@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -16,6 +16,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
     {
         public bool Success { get; set; }
         public bool Cancelled { get; set; }
+        public bool Stalled { get; set; }
         public int ExitCode { get; set; }
         public string OutputDwgPath { get; set; } = string.Empty;
         public string ReportJsonPath { get; set; } = string.Empty;
@@ -42,11 +43,52 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
     }
 
     /// <summary>
-    /// Locates AutoCAD accoreconsole.exe and runs NwdToDwg.AcadWorker.dll headlessly
-    /// to build true ACIS 3D Solids inside a native DWG file.
+    /// Locates AutoCAD accoreconsole.exe and runs NwdToDwg.AcadWorker.dll headlessly with:
+    /// - Automatic available-RAM detection (prevents OS thrashing on 16 GB PCs running Navisworks).
+    /// - Zero-RAM disk-to-disk sharding for parallel workers.
+    /// - Stall Watchdog that detects frozen ACIS operations and auto-recovers in safe mode.
     /// </summary>
     public static class AcadConsoleRunner
     {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+
+        public static double GetAvailableRamGb()
+        {
+            try
+            {
+                var mem = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX)) };
+                if (GlobalMemoryStatusEx(ref mem))
+                    return mem.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+            }
+            catch { }
+            return 4.0;
+        }
+
+        public static int RecommendedWorkerCount(int itemCount)
+        {
+            if (itemCount < 500) return 1;
+            double freeGb = GetAvailableRamGb();
+            int maxByRam = freeGb < 4.5 ? 1 : (freeGb < 7.5 ? 2 : (freeGb < 11.0 ? 3 : 4));
+            int maxByCpu = Math.Max(1, Environment.ProcessorCount / 3);
+            return Math.Max(1, Math.Min(maxByRam, maxByCpu));
+        }
+
         public static string? FindAcCoreConsole(string? explicitPath = null)
         {
             if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
@@ -115,7 +157,38 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             Action<string>? progressLog = null,
             Action<BuildProgress>? onProgress = null,
             CancellationToken cancellationToken = default,
-            int timeoutMs = 1_800_000)
+            int timeoutMs = 1_800_000,
+            int stallTimeoutMs = 45_000,
+            int? safeMaxTrisOverride = null)
+        {
+            var res = BuildDwgSingleAttempt(
+                meshPackagePath, outputDwgPath, reportJsonPath, acCoreConsolePath, workerDllPath,
+                progressLog, onProgress, cancellationToken, timeoutMs, stallTimeoutMs, safeMaxTrisOverride);
+
+            // Auto-recover if ACIS stalled on a pathological mesh: retry once in strict safe mode (<=150 tris)
+            if (res.Stalled && !res.Cancelled && safeMaxTrisOverride == null)
+            {
+                progressLog?.Invoke("AVISO: AutoCAD se detuvo en una malla compleja (>45 s sin progreso). Reintentando automáticamente en modo seguro (≤ 150 tris/malla)...");
+                return BuildDwgSingleAttempt(
+                    meshPackagePath, outputDwgPath, reportJsonPath, acCoreConsolePath, workerDllPath,
+                    progressLog, onProgress, cancellationToken, timeoutMs, stallTimeoutMs, safeMaxTrisOverride: 150);
+            }
+
+            return res;
+        }
+
+        private static AcadRunResult BuildDwgSingleAttempt(
+            string meshPackagePath,
+            string outputDwgPath,
+            string? reportJsonPath,
+            string? acCoreConsolePath,
+            string? workerDllPath,
+            Action<string>? progressLog,
+            Action<BuildProgress>? onProgress,
+            CancellationToken cancellationToken,
+            int timeoutMs,
+            int stallTimeoutMs,
+            int? safeMaxTrisOverride)
         {
             string? exe = FindAcCoreConsole(acCoreConsolePath);
             if (exe == null)
@@ -155,8 +228,6 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
 
             File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-            progressLog?.Invoke($"Ejecutando AutoCAD Core Console: {exe}");
-
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
@@ -172,9 +243,12 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             psi.EnvironmentVariables["NWD2DWG_INPUT"] = Path.GetFullPath(meshPackagePath);
             psi.EnvironmentVariables["NWD2DWG_OUTPUT"] = Path.GetFullPath(outputDwgPath);
             psi.EnvironmentVariables["NWD2DWG_REPORT"] = Path.GetFullPath(reportJsonPath);
+            if (safeMaxTrisOverride.HasValue)
+                psi.EnvironmentVariables["NWD2DWG_SAFE_MAX_TRIS"] = safeMaxTrisOverride.Value.ToString();
 
             var stdout = new StringBuilder();
             var stderr = new StringBuilder();
+            long lastActivityTicks = DateTime.UtcNow.Ticks;
 
             try
             {
@@ -182,6 +256,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 proc.OutputDataReceived += (_, e) =>
                 {
                     if (e.Data == null) return;
+                    Interlocked.Exchange(ref lastActivityTicks, DateTime.UtcNow.Ticks);
                     string clean = e.Data.Replace("\0", string.Empty);
                     if (clean.Length == 0) return;
                     stdout.AppendLine(clean);
@@ -190,9 +265,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     if (progIdx >= 0)
                     {
                         if (TryParseProgress(clean.Substring(progIdx + 7).Trim(), out BuildProgress bp))
-                        {
                             onProgress?.Invoke(bp);
-                        }
                         return;
                     }
 
@@ -223,6 +296,22 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                             ExitCode = -2,
                             StdOut = stdout.ToString(),
                             ErrorMessage = "Exportación cancelada por el usuario."
+                        };
+                    }
+
+                    long idleMs = (DateTime.UtcNow.Ticks - Interlocked.Read(ref lastActivityTicks)) / TimeSpan.TicksPerMillisecond;
+                    // Allow 60s on startup/save, 45s stall watchdog during active processing
+                    long allowedIdle = sw.ElapsedMilliseconds < 20_000 ? Math.Max(stallTimeoutMs, 60_000) : stallTimeoutMs;
+                    if (idleMs >= allowedIdle)
+                    {
+                        try { proc.Kill(); } catch { }
+                        return new AcadRunResult
+                        {
+                            Success = false,
+                            Stalled = true,
+                            ExitCode = -3,
+                            StdOut = stdout.ToString(),
+                            ErrorMessage = $"Proceso AutoCAD detenido sin progreso durante {idleMs / 1000} s."
                         };
                     }
 
@@ -260,43 +349,12 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             }
         }
 
-        private static bool TryParseProgress(string payload, out BuildProgress bp)
-        {
-            bp = default;
-            // Format: done/total|solids|cloned|meshes
-            string[] parts = payload.Split('|');
-            if (parts.Length < 4) return false;
-            string[] frac = parts[0].Split('/');
-            if (frac.Length != 2) return false;
-
-            if (int.TryParse(frac[0], out int done) &&
-                int.TryParse(frac[1], out int total) &&
-                int.TryParse(parts[1], out int solids) &&
-                int.TryParse(parts[2], out int cloned) &&
-                int.TryParse(parts[3], out int meshes))
-            {
-                bp = new BuildProgress(done, total, solids, cloned, meshes);
-                return true;
-            }
-            return false;
-        }
-
-        public static int RecommendedWorkerCount(int itemCount)
-        {
-            if (itemCount < 400) return 1;
-            int cores = Environment.ProcessorCount;
-            if (cores >= 12) return 4;
-            if (cores >= 6) return 3;
-            if (cores >= 4) return 2;
-            return 1;
-        }
-
         /// <summary>
-        /// Splits large ScenePackages across multiple parallel accoreconsole.exe workers and merges
-        /// the resulting DWG shards into one final native DWG file via NWD2DWG_MERGE.
+        /// Zero-RAM disk-to-disk parallel builder from an existing .nwdmesh file.
+        /// Respects available system RAM so 16 GB PCs never swap/freeze.
         /// </summary>
-        public static AcadRunResult BuildDwgParallel(
-            ScenePackage pkg,
+        public static AcadRunResult BuildDwgFromMeshFileStreaming(
+            string meshFilePath,
             string outputDwgPath,
             int requestedWorkers = 0,
             string? reportJsonPath = null,
@@ -307,58 +365,82 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             CancellationToken cancellationToken = default,
             int timeoutMs = 1_800_000)
         {
+            string sourceNwd;
+            ExportOptions options;
+            int totalItems;
+            using (var headerReader = new StreamingSceneReader(meshFilePath))
+            {
+                sourceNwd = headerReader.SourceFilePath;
+                options = headerReader.Options;
+                totalItems = headerReader.TotalItemCount;
+            }
+
+            double freeRamGb = GetAvailableRamGb();
             int workers = requestedWorkers > 0
                 ? Math.Min(requestedWorkers, 6)
-                : RecommendedWorkerCount(pkg.Items.Count);
-            if (pkg.Items.Count < 400) workers = 1;
+                : RecommendedWorkerCount(totalItems);
+            if (totalItems < 500) workers = 1;
+
+            // Protect 16 GB machines when user selected Auto or high workers while free RAM is low
+            if (requestedWorkers == 0 && freeRamGb < 4.5 && workers > 1)
+                workers = 1;
+
+            reportJsonPath ??= Path.ChangeExtension(outputDwgPath, ".report.json");
+
+            progressLog?.Invoke($"RAM libre detectada: {freeRamGb:F1} GB → usando {workers} proceso(s) AutoCAD para {totalItems:N0} elementos.");
+
+            if (workers <= 1)
+            {
+                return BuildDwg(meshFilePath, outputDwgPath, reportJsonPath, acCoreConsolePath, workerDllPath,
+                    progressLog, onProgress, cancellationToken, timeoutMs);
+            }
 
             string workDir = Path.Combine(Path.GetTempPath(), "nwd2dwg_par_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(workDir);
-            reportJsonPath ??= Path.ChangeExtension(outputDwgPath, ".report.json");
 
             try
             {
-                if (workers <= 1)
-                {
-                    string meshPath = Path.Combine(workDir, "scene.nwdmesh");
-                    pkg.WriteToFile(meshPath);
-                    return BuildDwg(meshPath, outputDwgPath, reportJsonPath, acCoreConsolePath, workerDllPath,
-                        progressLog, onProgress, cancellationToken, timeoutMs);
-                }
-
                 var totalSw = Stopwatch.StartNew();
-                progressLog?.Invoke($"Modo paralelo activado: dividiendo {pkg.Items.Count:N0} elementos en {workers} procesos AutoCAD simultáneos...");
 
-                // Round-robin balanced sharding so every worker gets a similar complexity mix
-                var shardPkgs = new ScenePackage[workers];
-                for (int w = 0; w < workers; w++)
-                {
-                    shardPkgs[w] = new ScenePackage
-                    {
-                        SourceFilePath = pkg.SourceFilePath,
-                        Options = pkg.Options
-                    };
-                }
-                for (int i = 0; i < pkg.Items.Count; i++)
-                {
-                    shardPkgs[i % workers].Items.Add(pkg.Items[i]);
-                }
-
+                // Disk-to-disk streaming shard split (< 5 MB RAM!)
                 var shardMeshes = new string[workers];
                 var shardDwgs = new string[workers];
                 var shardReports = new string[workers];
-                for (int w = 0; w < workers; w++)
+                var shardWriters = new StreamingSceneWriter[workers];
+
+                try
                 {
-                    shardMeshes[w] = Path.Combine(workDir, $"shard_{w}.nwdmesh");
-                    shardDwgs[w] = Path.Combine(workDir, $"shard_{w}.dwg");
-                    shardReports[w] = Path.Combine(workDir, $"shard_{w}.report.json");
-                    shardPkgs[w].WriteToFile(shardMeshes[w]);
+                    for (int w = 0; w < workers; w++)
+                    {
+                        shardMeshes[w] = Path.Combine(workDir, $"shard_{w}.nwdmesh");
+                        shardDwgs[w] = Path.Combine(workDir, $"shard_{w}.dwg");
+                        shardReports[w] = Path.Combine(workDir, $"shard_{w}.report.json");
+                        shardWriters[w] = new StreamingSceneWriter(shardMeshes[w], sourceNwd, options);
+                    }
+
+                    using (var srcReader = new StreamingSceneReader(meshFilePath))
+                    {
+                        int idx = 0;
+                        while (srcReader.TryReadNextItem(out ExtractedItem? item) && item != null)
+                        {
+                            shardWriters[idx % workers].WriteItem(item);
+                            idx++;
+                        }
+                    }
+
+                    for (int w = 0; w < workers; w++)
+                        shardWriters[w].Complete();
+                }
+                finally
+                {
+                    for (int w = 0; w < workers; w++)
+                    {
+                        try { shardWriters[w]?.Dispose(); } catch { }
+                    }
                 }
 
                 var workerProgress = new BuildProgress[workers];
                 object progLock = new object();
-                int totalItems = pkg.Items.Count;
-
                 var results = new AcadRunResult[workers];
                 var tasks = new Task[workers];
 
@@ -375,7 +457,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                             workerDllPath,
                             progressLog: msg =>
                             {
-                                if (msg.Contains("DWG_BUILD_ERROR") || msg.Contains("Preprocesamiento completado"))
+                                if (msg.Contains("DWG_BUILD_ERROR") || msg.Contains("AVISO:") || msg.Contains("Modo seguro"))
                                     progressLog?.Invoke($"[Worker {wi + 1}] {msg}");
                             },
                             onProgress: bp =>
@@ -419,27 +501,17 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
 
                 progressLog?.Invoke($"Combinando {workers} bloques DWG en el archivo final...");
                 AcadRunResult mergeRes = MergeShardDwgs(
-                    shardDwgs,
-                    outputDwgPath,
-                    pkg.Options.TargetUnits,
-                    acCoreConsolePath,
-                    workerDllPath,
-                    progressLog,
-                    cancellationToken);
+                    shardDwgs, outputDwgPath, options.TargetUnits,
+                    acCoreConsolePath, workerDllPath, progressLog, cancellationToken);
 
                 if (!mergeRes.Success)
                     return mergeRes;
 
                 totalSw.Stop();
 
-                // Aggregate shard JSON reports into unified final report
                 ConversionReport mergedReport = AggregateShardReports(
-                    shardReports,
-                    pkg.SourceFilePath,
-                    outputDwgPath,
-                    pkg.Options.TargetUnits.ToString(),
-                    pkg.Items.Count,
-                    totalSw.Elapsed.TotalSeconds);
+                    shardReports, sourceNwd, outputDwgPath, options.TargetUnits.ToString(),
+                    totalItems, totalSw.Elapsed.TotalSeconds);
 
                 mergedReport.WriteJsonToFile(reportJsonPath);
                 progressLog?.Invoke(mergedReport.ToHumanSummary());
@@ -457,6 +529,26 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             {
                 try { Directory.Delete(workDir, true); } catch { }
             }
+        }
+
+        private static bool TryParseProgress(string payload, out BuildProgress bp)
+        {
+            bp = default;
+            string[] parts = payload.Split('|');
+            if (parts.Length < 4) return false;
+            string[] frac = parts[0].Split('/');
+            if (frac.Length != 2) return false;
+
+            if (int.TryParse(frac[0], out int done) &&
+                int.TryParse(frac[1], out int total) &&
+                int.TryParse(parts[1], out int solids) &&
+                int.TryParse(parts[2], out int cloned) &&
+                int.TryParse(parts[3], out int meshes))
+            {
+                bp = new BuildProgress(done, total, solids, cloned, meshes);
+                return true;
+            }
+            return false;
         }
 
         private static AcadRunResult MergeShardDwgs(

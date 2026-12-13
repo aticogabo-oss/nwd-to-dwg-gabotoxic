@@ -139,9 +139,11 @@ namespace NwdToDwg.NavisworksPlugin
                         : 0.002
                 };
 
-                ScenePackage pkg = NavisGeometryExtractor.ExtractDocument(doc, options, Log);
-                pkg.WriteToFile(meshOutPath);
-                Log($"EXTRACTION_OK: {pkg.Items.Count} items -> {meshOutPath}");
+                options.SplitBySourceFile = false;
+                string outDir = Path.GetDirectoryName(meshOutPath) ?? Path.GetTempPath();
+                string baseName = Path.GetFileNameWithoutExtension(meshOutPath);
+                var extRes = NavisGeometryExtractor.ExtractToDiskStreaming(doc, options, outDir, baseName, Log);
+                Log($"EXTRACTION_OK: {extRes.TotalItemsExtracted} items -> {meshOutPath}");
                 return 0;
             }
             catch (Exception ex)

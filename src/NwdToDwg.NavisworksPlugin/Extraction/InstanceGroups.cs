@@ -27,7 +27,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
     /// </summary>
     internal sealed class InstanceGroups
     {
-        private const int MaxOpenFragments = 300_000;
+        private const int MaxOpenFragments = 80_000;
 
         public sealed class Group
         {
