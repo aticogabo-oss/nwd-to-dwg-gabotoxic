@@ -56,7 +56,8 @@ Una vez instalado el bundle, puedes convertir archivos `.nwd` sin abrir la inter
 | `--layers <layer\|file\|zero>` | Capas por capa Navisworks, archivo fuente o capa `0` | `layer` |
 | `--fallback <thicken\|strict\|bbox>` | Manejo de mallas abiertas (`thicken` → `SubDMesh`, solo sólidos o caja envolvente) | `thicken` |
 | `--thicken-mm <mm>` | Espesor aplicado a superficies abiertas (en mm) | `2.0` |
-| `--scope <visible\|all>` | Exportar solo elementos visibles o todos | `visible` |
+| `--scope <visible\|all\|section>` | Exportar visibles, todos o solo dentro de la Caja de Sección activa | `visible` |
+| `--workers <0\|1\|2\|4\|6>` | Procesos AutoCAD `accoreconsole.exe` en paralelo (`0` = automático) | `0` |
 | `--no-primitives` | Desactivar reconstrucción analítica de cajas y cilindros | *(activado)* |
 | `--no-optimize` | No fusionar caras coplanares al convertir mallas | *(activado)* |
 | `--acad <ruta>` | Ruta explícita a `accoreconsole.exe` | *(autodetección)* |

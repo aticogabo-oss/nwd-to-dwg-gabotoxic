@@ -62,6 +62,7 @@ namespace NwdToDwg.Cli
                 : 2.0;
             string? acadPath = GetOption(args, "--acad");
             string? workerDll = GetOption(args, "--worker");
+            int workers = int.TryParse(GetOption(args, "--workers"), out int w) ? w : 0;
             bool keepMesh = HasFlag(args, "--keep-mesh");
 
             bool inputIsMesh = inputPath.EndsWith(".nwdmesh", StringComparison.OrdinalIgnoreCase);
@@ -108,13 +109,17 @@ namespace NwdToDwg.Cli
 
                 Console.WriteLine($"[2/2] Construyendo 3D Solids en AutoCAD Core Console → {outputDwg}");
                 string reportPath = Path.ChangeExtension(outputDwg, ".report.json");
-                AcadRunResult res = AcadConsoleRunner.BuildDwg(
-                    tempMesh,
+                var loadedPkg = NwdToDwg.Core.Format.ScenePackage.ReadFromFile(tempMesh);
+                AcadRunResult res = AcadConsoleRunner.BuildDwgParallel(
+                    loadedPkg,
                     outputDwg,
+                    workers,
                     reportPath,
                     acadPath,
                     workerDll,
-                    line => Console.WriteLine("  " + line));
+                    line => Console.WriteLine("  " + line),
+                    bp => Console.Write($"\r  Progreso: {bp.DoneItems:N0}/{bp.TotalItems:N0} ({(bp.TotalItems > 0 ? 100 * bp.DoneItems / bp.TotalItems : 0)}%) · {bp.TotalSolids:N0} sólidos ({bp.ClonedSolids:N0} caché)   "));
+                Console.WriteLine();
 
                 if (!res.Success)
                 {
@@ -236,7 +241,8 @@ namespace NwdToDwg.Cli
             Console.WriteLine("  --layers <layer|file|zero>          Modo de capas (por defecto: layer)");
             Console.WriteLine("  --fallback <thicken|strict|bbox>    Manejo de mallas abiertas (por defecto: thicken)");
             Console.WriteLine("  --thicken-mm <mm>                   Espesor Thicken en mm (por defecto: 2.0)");
-            Console.WriteLine("  --scope <visible|all>               Alcance de elementos (por defecto: visible)");
+            Console.WriteLine("  --scope <visible|all|section>       Alcance de elementos (por defecto: visible)");
+            Console.WriteLine("  --workers <0|1|2|4|6>               Procesos AutoCAD en paralelo (0 = automático)");
             Console.WriteLine("  --no-primitives                     Desactivar detección de cajas/cilindros analíticos");
             Console.WriteLine("  --no-optimize                       No fusionar caras coplanares al convertir mallas");
             Console.WriteLine("  --acad <ruta accoreconsole.exe>     Ruta explícita a AutoCAD accoreconsole.exe");

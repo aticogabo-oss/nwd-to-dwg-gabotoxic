@@ -131,9 +131,7 @@ namespace NwdToDwg.NavisworksPlugin
                     TargetUnits = ParseUnits(parameters.Length > 1 ? parameters[1] : "auto", doc.Units),
                     LayerMode = ParseLayerMode(parameters.Length > 2 ? parameters[2] : "layer"),
                     FallbackMode = ParseFallbackMode(parameters.Length > 3 ? parameters[3] : "thicken"),
-                    Scope = (parameters.Length > 4 && parameters[4].Equals("all", StringComparison.OrdinalIgnoreCase))
-                        ? ExtractionScope.All
-                        : ExtractionScope.Visible,
+                    Scope = ParseScope(parameters.Length > 4 ? parameters[4] : "visible"),
                     DetectAnalyticPrimitives = !(parameters.Length > 5 && parameters[5].Equals("false", StringComparison.OrdinalIgnoreCase)),
                     OptimizeCoplanarFaces = !(parameters.Length > 6 && parameters[6].Equals("false", StringComparison.OrdinalIgnoreCase)),
                     ThickenThicknessMeters = parameters.Length > 7 && double.TryParse(parameters[7], NumberStyles.Float, CultureInfo.InvariantCulture, out double th)
@@ -150,6 +148,16 @@ namespace NwdToDwg.NavisworksPlugin
             {
                 Log($"EXTRACTION_ERROR: {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 return 1;
+            }
+        }
+
+        private static ExtractionScope ParseScope(string s)
+        {
+            switch ((s ?? "visible").ToLowerInvariant())
+            {
+                case "all": return ExtractionScope.All;
+                case "section": return ExtractionScope.SectionBox;
+                default: return ExtractionScope.Visible;
             }
         }
 

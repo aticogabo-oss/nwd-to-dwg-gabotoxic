@@ -22,6 +22,7 @@ namespace NwdToDwg.Tests
             RunUnitTests();
             RunAcadIntegrationTest();
             RunUtmMillimeterBenchmarkTest();
+            RunParallelMergeTest();
 
             Console.WriteLine($"\nResultado: {_passed} pasadas, {_failed} fallidas.");
             return _failed == 0 ? 0 : 1;
@@ -284,6 +285,94 @@ namespace NwdToDwg.Tests
                     using var insDoc = JsonDocument.Parse(File.ReadAllText(inspectPath));
                     int dwgSolids = insDoc.RootElement.GetProperty("solid3dCount").GetInt32();
                     Assert(dwgSolids == 500, "UTM 500: AutoCAD confirma exactamente 500 entidades Solid3d en el DWG", $"dwgSolids={dwgSolids}");
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(workDir, true); } catch { }
+            }
+        }
+
+        private static void RunParallelMergeTest()
+        {
+            Console.WriteLine("\n[4] Prueba de construcción paralela + fusión NWD2DWG_MERGE en AutoCAD 2027:");
+
+            string acadExe = @"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe";
+            string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            string workerDll = Path.Combine(repoRoot, "src", "NwdToDwg.AcadWorker", "bin", "Release", "net10.0-windows", "NwdToDwg.AcadWorker.dll");
+            if (!File.Exists(acadExe) || !File.Exists(workerDll)) return;
+
+            string workDir = Path.Combine(Path.GetTempPath(), $"nwd2dwg_merge_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(workDir);
+
+            try
+            {
+                var fullPkg = BuildSyntheticScenePackage();
+                var shardA = new ScenePackage { SourceFilePath = "shardA", Options = fullPkg.Options };
+                var shardB = new ScenePackage { SourceFilePath = "shardB", Options = fullPkg.Options };
+                for (int i = 0; i < fullPkg.Items.Count; i++)
+                {
+                    if (i % 2 == 0) shardA.Items.Add(fullPkg.Items[i]);
+                    else shardB.Items.Add(fullPkg.Items[i]);
+                }
+
+                string meshA = Path.Combine(workDir, "a.nwdmesh");
+                string meshB = Path.Combine(workDir, "b.nwdmesh");
+                string dwgA = Path.Combine(workDir, "a.dwg");
+                string dwgB = Path.Combine(workDir, "b.dwg");
+                string mergedDwg = Path.Combine(workDir, "merged.dwg");
+                string listFile = Path.Combine(workDir, "shards.txt");
+                string inspectPath = Path.Combine(workDir, "merged_inspect.json");
+
+                shardA.WriteToFile(meshA);
+                shardB.WriteToFile(meshB);
+
+                string wA = Path.Combine(workDir, "wA");
+                string wB = Path.Combine(workDir, "wB");
+                Directory.CreateDirectory(wA);
+                Directory.CreateDirectory(wB);
+
+                // Run both shard builds in parallel
+                var tA = System.Threading.Tasks.Task.Run(() => RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_BUILD", wA, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_INPUT"] = meshA,
+                    ["NWD2DWG_OUTPUT"] = dwgA
+                }));
+                var tB = System.Threading.Tasks.Task.Run(() => RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_BUILD", wB, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_INPUT"] = meshB,
+                    ["NWD2DWG_OUTPUT"] = dwgB
+                }));
+                System.Threading.Tasks.Task.WaitAll(tA, tB);
+
+                Assert(File.Exists(dwgA) && File.Exists(dwgB), "Parallel Merge: ambos shards DWG generados en paralelo");
+                if (!File.Exists(dwgA) || !File.Exists(dwgB)) return;
+
+                File.WriteAllLines(listFile, new[] { dwgA, dwgB }, new UTF8Encoding(false));
+                string mergeOut = RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_MERGE", workDir, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_MERGE_LIST"] = listFile,
+                    ["NWD2DWG_OUTPUT"] = mergedDwg,
+                    ["NWD2DWG_UNITS"] = "Meters"
+                });
+
+                Assert(File.Exists(mergedDwg) && mergeOut.Contains("DWG_MERGE_OK:"), "Parallel Merge: NWD2DWG_MERGE combinó los shards", mergeOut);
+                if (!File.Exists(mergedDwg)) return;
+
+                RunAcCoreConsole(acadExe, workerDll, "NWD2DWG_INSPECT", workDir, new Dictionary<string, string>
+                {
+                    ["NWD2DWG_INSPECT_FILE"] = mergedDwg,
+                    ["NWD2DWG_INSPECT_OUT"] = inspectPath
+                });
+
+                if (File.Exists(inspectPath))
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(inspectPath));
+                    int solidCount = doc.RootElement.GetProperty("solid3dCount").GetInt32();
+                    double vol = doc.RootElement.GetProperty("totalSolidVolume").GetDouble();
+                    double expectedVol = 24.0 + Math.PI * 0.25 * 5.0 + 8.0 + 3.0 + 0.04;
+                    Assert(solidCount == 5, "Parallel Merge: DWG final contiene exactamente 5 Solid3d", $"count={solidCount}");
+                    Assert(Math.Abs(vol - expectedVol) < 0.15, "Parallel Merge: volumen ACIS conservado exactamente tras fusión", $"vol={vol:F4}");
                 }
             }
             finally

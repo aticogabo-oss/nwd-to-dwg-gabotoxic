@@ -138,7 +138,8 @@ namespace NwdToDwg.Core.Geometry
     {
         Visible = 0,
         All = 1,
-        Selection = 2
+        Selection = 2,
+        SectionBox = 3
     }
 
     public sealed class ExportOptions

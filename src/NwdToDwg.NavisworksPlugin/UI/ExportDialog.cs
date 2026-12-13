@@ -20,6 +20,7 @@ namespace NwdToDwg.NavisworksPlugin.UI
         private readonly ComboBox _cmbUnits;
         private readonly ComboBox _cmbLayers;
         private readonly ComboBox _cmbFallback;
+        private readonly ComboBox _cmbWorkers;
         private readonly CheckBox _chkPrimitives;
         private readonly CheckBox _chkOptimize;
         private readonly CheckBox _chkXData;
@@ -34,15 +35,17 @@ namespace NwdToDwg.NavisworksPlugin.UI
 
         private string? _lastOutputDwg;
         private CancellationTokenSource? _cts;
+        private Stopwatch? _extractSw;
         private Stopwatch? _buildSw;
 
         public ExportDialog(Document doc)
         {
             _doc = doc ?? throw new ArgumentNullException(nameof(doc));
+            SectionBoxBounds? activeSection = SectionBoxReader.TryGetActiveSectionBox(doc);
 
             Text = "NWD to DWG Gabotoxic — Exportar a AutoCAD DWG (3D Solid)";
-            Size = new Size(720, 660);
-            MinimumSize = new Size(660, 580);
+            Size = new Size(730, 690);
+            MinimumSize = new Size(660, 610);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.5f);
 
@@ -104,11 +107,19 @@ namespace NwdToDwg.NavisworksPlugin.UI
             _cmbScope = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
             _cmbScope.Items.AddRange(new object[]
             {
-                "Solo elementos visibles (recomendado)",
+                "Solo elementos visibles",
                 "Todo el modelo (incluidos ocultos)",
-                "Solo selección actual"
+                "Solo selección actual",
+                activeSection != null
+                    ? "Solo dentro de la Caja de Sección activa (DETECTADA ✓)"
+                    : "Solo dentro de la Caja de Sección activa"
             });
-            _cmbScope.SelectedIndex = doc.CurrentSelection.SelectedItems.Count > 0 ? 2 : 0;
+            if (doc.CurrentSelection.SelectedItems.Count > 0)
+                _cmbScope.SelectedIndex = 2;
+            else if (activeSection != null)
+                _cmbScope.SelectedIndex = 3;
+            else
+                _cmbScope.SelectedIndex = 0;
 
             _cmbUnits = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
             _cmbUnits.Items.AddRange(new object[] { "Metros (m)", "Milímetros (mm)", "Centímetros (cm)", "Pulgadas (in)", "Pies (ft)" });
@@ -142,6 +153,18 @@ namespace NwdToDwg.NavisworksPlugin.UI
                 Width = 100
             };
 
+            int autoWorkers = AcadConsoleRunner.RecommendedWorkerCount(2000);
+            _cmbWorkers = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+            _cmbWorkers.Items.AddRange(new object[]
+            {
+                $"Automático ({autoWorkers} procesos AutoCAD en paralelo)",
+                "1 proceso AutoCAD (bajo consumo RAM)",
+                "2 procesos AutoCAD en paralelo",
+                "4 procesos AutoCAD en paralelo (rápido)",
+                "6 procesos AutoCAD en paralelo (máxima velocidad)"
+            });
+            _cmbWorkers.SelectedIndex = 0;
+
             _chkPrimitives = new CheckBox
             {
                 Text = "Detectar cajas y cilindros/tuberías analíticas (3D Solids suaves y ultrarrápidos)",
@@ -167,6 +190,7 @@ namespace NwdToDwg.NavisworksPlugin.UI
             AddRow(optGrid, r++, "Organización de capas:", _cmbLayers);
             AddRow(optGrid, r++, "Mallas abiertas / defectuosas:", _cmbFallback);
             AddRow(optGrid, r++, "Espesor Thicken (mm):", _numThickenMm);
+            AddRow(optGrid, r++, "Paralelismo AutoCAD:", _cmbWorkers);
 
             optGrid.SetColumnSpan(_chkPrimitives, 2);
             optGrid.Controls.Add(_chkPrimitives, 0, r++);
@@ -198,10 +222,14 @@ namespace NwdToDwg.NavisworksPlugin.UI
             // 4. Live status line
             _lblStatus = new Label
             {
-                Text = "Listo para exportar (centrado automático UTM + reparación multi-núcleo + caché de sólidos).",
+                Text = activeSection != null
+                    ? "Caja de Sección activa detectada: se recortará automáticamente a esa zona."
+                    : "Listo (centrado UTM + reparación multi-núcleo + caché de sólidos + paralelo AutoCAD).",
                 Dock = DockStyle.Fill,
                 AutoSize = true,
-                ForeColor = System.Drawing.Color.FromArgb(55, 65, 81),
+                ForeColor = activeSection != null
+                    ? System.Drawing.Color.FromArgb(4, 120, 87)
+                    : System.Drawing.Color.FromArgb(55, 65, 81),
                 Padding = new Padding(2, 4, 2, 2)
             };
 
@@ -336,6 +364,36 @@ namespace NwdToDwg.NavisworksPlugin.UI
             _txtLog.AppendText(msg + Environment.NewLine);
         }
 
+        private int SelectedWorkerCount() => _cmbWorkers.SelectedIndex switch
+        {
+            1 => 1,
+            2 => 2,
+            3 => 4,
+            4 => 6,
+            _ => 0 // Auto
+        };
+
+        private void UpdateExtractProgress(int done, int total)
+        {
+            if (IsDisposed) return;
+            if (_progress.Style != ProgressBarStyle.Continuous)
+                _progress.Style = ProgressBarStyle.Continuous;
+
+            int pct = total > 0 ? Math.Min(100, Math.Max(0, (int)(100L * done / total))) : 0;
+            _progress.Value = pct;
+
+            string eta = string.Empty;
+            if (_extractSw != null && done > 50 && total > done && _extractSw.Elapsed.TotalSeconds > 0.5)
+            {
+                double rate = done / _extractSw.Elapsed.TotalSeconds;
+                double rem = (total - done) / Math.Max(rate, 1.0);
+                eta = rem < 60 ? $" · {rate:F0} elem/s · ~{rem:F0} s" : $" · {rate:F0} elem/s · ~{rem / 60.0:F1} min";
+            }
+
+            _lblStatus.Text = $"Paso 1/2 (Navisworks): {done:N0} / {total:N0} ({pct}%){eta}";
+            System.Windows.Forms.Application.DoEvents();
+        }
+
         private void UpdateBuildProgress(BuildProgress bp)
         {
             if (IsDisposed) return;
@@ -411,18 +469,25 @@ namespace NwdToDwg.NavisworksPlugin.UI
                 ThickenThicknessMeters = (double)_numThickenMm.Value / 1000.0
             };
 
-            string tempMesh = Path.Combine(Path.GetTempPath(), $"nwd2dwg_{Guid.NewGuid():N}.nwdmesh");
+            int requestedWorkers = SelectedWorkerCount();
 
             try
             {
                 AppendLog("Paso 1/2: Extrayendo geometría 3D desde Navisworks...");
                 System.Windows.Forms.Application.DoEvents();
 
-                ScenePackage pkg = NavisGeometryExtractor.ExtractDocument(_doc, options, msg =>
-                {
-                    AppendLog(msg);
-                    System.Windows.Forms.Application.DoEvents();
-                }, token);
+                _extractSw = Stopwatch.StartNew();
+                ScenePackage pkg = NavisGeometryExtractor.ExtractDocument(
+                    _doc,
+                    options,
+                    msg =>
+                    {
+                        AppendLog(msg);
+                        System.Windows.Forms.Application.DoEvents();
+                    },
+                    token,
+                    UpdateExtractProgress);
+                _extractSw.Stop();
 
                 if (pkg.Items.Count == 0)
                 {
@@ -433,17 +498,18 @@ namespace NwdToDwg.NavisworksPlugin.UI
                     return;
                 }
 
-                pkg.WriteToFile(tempMesh);
-                AppendLog($"Paquete temporal generado ({new FileInfo(tempMesh).Length / 1024.0:F1} KB).");
-                AppendLog("Paso 2/2: Construyendo 3D Solids reales en AutoCAD Core Console...");
-                _lblStatus.Text = $"Paso 2/2: Preprocesando {pkg.Items.Count:N0} elementos en paralelo...";
+                AppendLog($"Paso 2/2: Construyendo {pkg.Items.Count:N0} elementos en 3D Solid con AutoCAD Core Console...");
+                _progress.Style = ProgressBarStyle.Continuous;
+                _progress.Value = 0;
+                _lblStatus.Text = $"Paso 2/2: Iniciando procesos AutoCAD para {pkg.Items.Count:N0} elementos...";
 
                 _buildSw = Stopwatch.StartNew();
                 string reportJson = Path.ChangeExtension(outDwg, ".report.json");
                 AcadRunResult res = await Task.Run(() =>
-                    AcadConsoleRunner.BuildDwg(
-                        tempMesh,
+                    AcadConsoleRunner.BuildDwgParallel(
+                        pkg,
                         outDwg,
+                        requestedWorkers,
                         reportJson,
                         progressLog: AppendLog,
                         onProgress: UpdateBuildProgress,
@@ -461,10 +527,11 @@ namespace NwdToDwg.NavisworksPlugin.UI
                     _btnOpenFolder.Enabled = true;
                     _progress.Style = ProgressBarStyle.Continuous;
                     _progress.Value = 100;
-                    _lblStatus.Text = $"Completado en {_buildSw.Elapsed.TotalSeconds:F1} s: {Path.GetFileName(outDwg)}";
+                    double totalSecs = _extractSw.Elapsed.TotalSeconds + _buildSw.Elapsed.TotalSeconds;
+                    _lblStatus.Text = $"Completado en {totalSecs:F1} s (Extracción {_extractSw.Elapsed.TotalSeconds:F1}s + AutoCAD {_buildSw.Elapsed.TotalSeconds:F1}s)";
                     AppendLog($"\n¡EXPORTACIÓN COMPLETADA EXITOSAMENTE!\nArchivo: {outDwg}\nReporte: {reportJson}");
                     MessageBox.Show(this,
-                        $"Exportación a DWG 3D Solid completada en {_buildSw.Elapsed.TotalSeconds:F1} s:\n\n{outDwg}",
+                        $"Exportación a DWG 3D Solid completada en {totalSecs:F1} s:\n\n{outDwg}",
                         "NWD to DWG Gabotoxic", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else
@@ -489,7 +556,6 @@ namespace NwdToDwg.NavisworksPlugin.UI
             }
             finally
             {
-                try { if (File.Exists(tempMesh)) File.Delete(tempMesh); } catch { }
                 _cts?.Dispose();
                 _cts = null;
                 if (_progress.Style == ProgressBarStyle.Marquee)
