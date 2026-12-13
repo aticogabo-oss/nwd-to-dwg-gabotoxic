@@ -32,51 +32,62 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             private readonly double[] _dCoord = new double[3];
             private double _scale = 1.0;
             private bool _flipWinding;
+            private bool _localOnly;
 
-            public void Reset(List<Vec3> vertices, List<Triangle> triangles)
+            public void Reset(List<Vec3> vertices, List<Triangle> triangles, bool localOnly = false)
             {
                 _vertices = vertices;
                 _triangles = triangles;
+                _localOnly = localOnly;
+                if (localOnly)
+                {
+                    _scale = 1.0;
+                    _flipWinding = false;
+                }
             }
 
-            public void SetTransform(InwLTransform3f3? lcs, double scaleToTargetUnits)
+            public static void ReadMatrix(InwLTransform3f3? lcs, double[] m, out bool flipWinding)
             {
-                _scale = scaleToTargetUnits;
                 if (lcs == null)
                 {
-                    Array.Clear(_m, 0, 16);
-                    _m[0] = 1; _m[5] = 1; _m[10] = 1; _m[15] = 1;
-                    _flipWinding = false;
+                    Array.Clear(m, 0, 16);
+                    m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+                    flipWinding = false;
                     return;
                 }
 
                 Array arr = (Array)lcs.Matrix;
                 int lb = arr.GetLowerBound(0);
-                // Fast zero-boxing copy from 1-based COM SAFEARRAY
                 if (arr.GetType().GetElementType() == typeof(double))
                 {
-                    Array.Copy(arr, lb, _m, 0, 16);
+                    Array.Copy(arr, lb, m, 0, 16);
                 }
                 else
                 {
                     for (int i = 0; i < 16; i++)
-                        _m[i] = Convert.ToDouble(arr.GetValue(lb + i));
+                        m[i] = Convert.ToDouble(arr.GetValue(lb + i));
                 }
 
                 double det =
-                    _m[0] * (_m[5] * _m[10] - _m[6] * _m[9]) -
-                    _m[1] * (_m[4] * _m[10] - _m[6] * _m[8]) +
-                    _m[2] * (_m[4] * _m[9] - _m[5] * _m[8]);
-                _flipWinding = det < 0.0;
+                    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+                    m[1] * (m[4] * m[10] - m[6] * m[8]) +
+                    m[2] * (m[4] * m[9] - m[5] * m[8]);
+                flipWinding = det < 0.0;
             }
 
-            private Vec3 TransformVertex(InwSimpleVertex v)
+            public void SetTransform(InwLTransform3f3? lcs, double scaleToTargetUnits)
+            {
+                _localOnly = false;
+                _scale = scaleToTargetUnits;
+                ReadMatrix(lcs, _m, out _flipWinding);
+            }
+
+            private Vec3 ReadVertex(InwSimpleVertex v)
             {
                 Array c = (Array)v.coord;
                 int lb = c.GetLowerBound(0);
                 double x, y, z;
 
-                // Zero-boxing copy from 1-based COM SAFEARRAY (avoids millions of heap allocations)
                 Type? elemType = c.GetType().GetElementType();
                 if (elemType == typeof(float))
                 {
@@ -99,19 +110,21 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     z = Convert.ToDouble(c.GetValue(lb + 2));
                 }
 
+                if (_localOnly)
+                    return new Vec3(x, y, z);
+
                 double wx = (x * _m[0] + y * _m[4] + z * _m[8] + _m[12]) * _scale;
                 double wy = (x * _m[1] + y * _m[5] + z * _m[9] + _m[13]) * _scale;
                 double wz = (x * _m[2] + y * _m[6] + z * _m[10] + _m[14]) * _scale;
-
                 return new Vec3(wx, wy, wz);
             }
 
             public void Triangle(InwSimpleVertex v1, InwSimpleVertex v2, InwSimpleVertex v3)
             {
                 int i0 = _vertices.Count;
-                _vertices.Add(TransformVertex(v1));
-                _vertices.Add(TransformVertex(v2));
-                _vertices.Add(TransformVertex(v3));
+                _vertices.Add(ReadVertex(v1));
+                _vertices.Add(ReadVertex(v2));
+                _vertices.Add(ReadVertex(v3));
 
                 if (_flipWinding)
                     _triangles.Add(new Triangle(i0, i0 + 2, i0 + 1));
@@ -168,8 +181,11 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             onExtractProgress?.Invoke(0, targetNodes.Count);
 
             var callback = new TriangleCollectorCallback();
+            var instanceGroups = new InstanceGroups();
+            var mBuf = new double[16];
             var uiSw = Stopwatch.StartNew();
             int extractedCount = 0;
+            int reusedInstances = 0;
 
             for (int idx = 0; idx < targetNodes.Count; idx++)
             {
@@ -179,7 +195,6 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
 
                 var verts = new List<Vec3>(48);
                 var tris = new List<Triangle>(24);
-                callback.Reset(verts, tris);
 
                 InwOaPath? oaPath = null;
                 try
@@ -187,19 +202,59 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     oaPath = ComApiBridge.ToInwOaPath(item);
                     if (oaPath is InwOaPath3 path3)
                     {
-                        foreach (InwOaFragment3 frag in path3.Fragments())
+                        List<InwOaFragment3> ownFrags = instanceGroups.GetOwnFragments(path3, out var sharedGroup);
+
+                        if (sharedGroup != null && ownFrags.Count == 1)
                         {
-                            InwLTransform3f3? lcs = null;
-                            try
+                            InwOaFragment3 frag = ownFrags[0];
+                            if (!sharedGroup.MeshExtracted)
                             {
-                                lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
-                                callback.SetTransform(lcs, scaleToTarget);
-                                frag.GenerateSimplePrimitives(nwEVertexProperty.eNORMAL, callback);
+                                var localVerts = new List<Vec3>(48);
+                                var localTris = new List<Triangle>(24);
+                                callback.Reset(localVerts, localTris, localOnly: true);
+                                frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
+                                sharedGroup.CachedLocalMesh = localTris.Count > 0
+                                    ? new LocalMeshData(localVerts, localTris)
+                                    : null;
+                                sharedGroup.MeshExtracted = true;
                             }
-                            finally
+                            else
                             {
-                                ReleaseCom(lcs);
-                                ReleaseCom(frag);
+                                reusedInstances++;
+                            }
+
+                            if (sharedGroup.CachedLocalMesh != null)
+                            {
+                                InwLTransform3f3? lcs = null;
+                                try
+                                {
+                                    lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
+                                    TriangleCollectorCallback.ReadMatrix(lcs, mBuf, out bool flip);
+                                    TransformLocalMesh(sharedGroup.CachedLocalMesh, mBuf, scaleToTarget, flip, verts, tris);
+                                }
+                                finally
+                                {
+                                    ReleaseCom(lcs);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            callback.Reset(verts, tris, localOnly: false);
+                            for (int f = 0; f < ownFrags.Count; f++)
+                            {
+                                InwOaFragment3 frag = ownFrags[f];
+                                InwLTransform3f3? lcs = null;
+                                try
+                                {
+                                    lcs = (InwLTransform3f3)frag.GetLocalToWorldMatrix();
+                                    callback.SetTransform(lcs, scaleToTarget);
+                                    frag.GenerateSimplePrimitives(nwEVertexProperty.eNONE, callback);
+                                }
+                                finally
+                                {
+                                    ReleaseCom(lcs);
+                                }
                             }
                         }
                     }
@@ -239,8 +294,50 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             }
 
             totalSw.Stop();
-            progressLog?.Invoke($"Extracción completada: {pkg.Items.Count:N0} elementos con geometría en {totalSw.Elapsed.TotalSeconds:F2} s.");
+            progressLog?.Invoke(
+                $"Extracción completada: {pkg.Items.Count:N0} elementos en {totalSw.Elapsed.TotalSeconds:F2} s " +
+                $"(instancias reutilizadas: {reusedInstances:N0}, fragmentos duplicados evitados: {instanceGroups.ForeignFragmentsSkipped:N0}).");
             return pkg;
+        }
+
+        private static void TransformLocalMesh(
+            LocalMeshData local,
+            double[] m,
+            double scale,
+            bool flipWinding,
+            List<Vec3> outVerts,
+            List<Triangle> outTris)
+        {
+            int baseIdx = outVerts.Count;
+            var lv = local.LocalVertices;
+            outVerts.Capacity = Math.Max(outVerts.Capacity, baseIdx + lv.Count);
+            for (int i = 0; i < lv.Count; i++)
+            {
+                Vec3 p = lv[i];
+                double wx = (p.X * m[0] + p.Y * m[4] + p.Z * m[8] + m[12]) * scale;
+                double wy = (p.X * m[1] + p.Y * m[5] + p.Z * m[9] + m[13]) * scale;
+                double wz = (p.X * m[2] + p.Y * m[6] + p.Z * m[10] + m[14]) * scale;
+                outVerts.Add(new Vec3(wx, wy, wz));
+            }
+
+            var lt = local.Triangles;
+            outTris.Capacity = Math.Max(outTris.Capacity, outTris.Count + lt.Count);
+            if (flipWinding)
+            {
+                for (int i = 0; i < lt.Count; i++)
+                {
+                    Triangle t = lt[i];
+                    outTris.Add(new Triangle(baseIdx + t.A, baseIdx + t.C, baseIdx + t.B));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < lt.Count; i++)
+                {
+                    Triangle t = lt[i];
+                    outTris.Add(new Triangle(baseIdx + t.A, baseIdx + t.B, baseIdx + t.C));
+                }
+            }
         }
 
         private static void ReleaseCom(object? comObj)
@@ -251,11 +348,6 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             }
         }
 
-        /// <summary>
-        /// Single top-down traversal that inherits Layer, SourceFile, and HierarchyPath from ancestors
-        /// (eliminating hundreds of thousands of repeated PropertyCategory COM lookups) and prunes
-        /// entire subtrees outside the active Section Box in O(1) per branch.
-        /// </summary>
         private static List<CollectedNode> CollectGeometryNodes(
             Document doc,
             ExportOptions options,
@@ -307,7 +399,6 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             if (item == null) return;
             if (skipHidden && item.IsHidden) return;
 
-            // Fast subtree pruning by active Section Box (skips tens of thousands of out-of-box items instantly!)
             if (sectionBox != null)
             {
                 try
@@ -318,7 +409,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 }
                 catch
                 {
-                    // If BoundingBox fails on a node, continue safely into children
+                    // Continue safely if BoundingBox fails
                 }
             }
 
