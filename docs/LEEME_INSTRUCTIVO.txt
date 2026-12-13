@@ -1,0 +1,49 @@
+====================================================================
+  NWD to DWG Gabotoxic v1.0.0 — Instructivo Rápido de Instalación y Uso
+====================================================================
+
+Descarga oficial (libre acceso):
+  Repositorio: https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic
+  Releases:    https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest
+
+Requisitos:
+  - Windows 10/11 (64 bits)
+  - Autodesk Navisworks Manage o Simulate 2025 / 2026 / 2027
+  - Autodesk AutoCAD 2025 / 2026 / 2027 (para generar los 3D Solids ACIS)
+
+--------------------------------------------------------------------
+INSTALACIÓN (1 CLIC)
+--------------------------------------------------------------------
+1. Descomprime TODO el contenido del archivo .zip en una carpeta local.
+2. Cierra Autodesk Navisworks si lo tienes abierto.
+3. Haz doble clic en: Instalar_NWD_to_DWG_Gabotoxic.bat
+4. Abre Navisworks -> verás la pestaña "NWD to DWG Gabotoxic".
+
+(Para desinstalar: cierra Navisworks y ejecuta Desinstalar_NWD_to_DWG_Gabotoxic.bat)
+
+--------------------------------------------------------------------
+CÓMO USARLO EN NAVISWORKS
+--------------------------------------------------------------------
+1. Abre tu archivo .nwd / .nwf / .nwc en Navisworks.
+2. (Opcional para proyectos grandes de mina): activa una Caja de Sección
+   sobre la zona que necesitas o selecciona los elementos en el árbol.
+3. Entra a la pestaña "NWD to DWG Gabotoxic" -> "Exportar a DWG 3D Solid".
+4. Elige la ruta del .dwg de salida y deja el perfil recomendado
+   "Mina / Proyectos Grandes" (en modelos federados grandes, marca
+   "Dividir en múltiples DWG").
+5. Haz clic en "Exportar a DWG 3D Solid" y espera a que termine.
+6. Abre el .dwg en AutoCAD y verifica en Propiedades (Ctrl+1) que son
+   entidades "Sólido 3D" (3D Solid).
+
+--------------------------------------------------------------------
+USO DESDE CONSOLA (CLI SIN ABRIR NAVISWORKS)
+--------------------------------------------------------------------
+"%APPDATA%\Autodesk\ApplicationPlugins\NWDToDWGGabotoxic.bundle\Contents\nwd2dwg.exe" "C:\ruta\modelo.nwd" "C:\ruta\salida_3DSolid.dwg"
+
+--------------------------------------------------------------------
+MANUAL COMPLETO EN PDF / HTML
+--------------------------------------------------------------------
+Abre "Manual_NWD_to_DWG_Gabotoxic.pdf" o "Manual_NWD_to_DWG_Gabotoxic.html"
+incluidos en esta misma carpeta para ver la guía completa y solución de problemas.
+
+Autor: @aticogabo-oss (Licencia MIT)

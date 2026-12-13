@@ -5,4 +5,5 @@ obj/
 *.suo
 *.nwdmesh
 test_output/
+dist/
 *.report.json
