@@ -147,7 +147,7 @@
 <body>
   <div class="container">
     <div class="hero">
-      <div class="badge">GRATUITO · OPEN SOURCE (MIT) · VERSIÓN 1.0.0</div>
+      <div class="badge">GRATUITO · OPEN SOURCE (MIT) · VERSIÓN 1.0.1</div>
       <h1>NWD to DWG Gabotoxic</h1>
       <p>Plugin nativo para <strong>Autodesk Navisworks (2025–2027)</strong> + CLI independiente que convierte modelos 3D <code>.nwd</code> / <code>.nwf</code> / <code>.nwc</code> en archivos <strong>AutoCAD <code>.dwg</code> con entidades <code>3D Solid</code> (<code>AcDb3dSolid</code>) reales</strong>.</p>
     </div>
@@ -158,14 +158,14 @@
       <a href="https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic">https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic</a></p>
       <p><strong>Descarga directa del paquete comprimido (.zip con plugin + instalador + instructivo):</strong><br/>
       <a href="https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest">https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest</a><br/>
-      Archivo: <code>NWD_to_DWG_Gabotoxic_v1.0.0.zip</code></p>
+      Archivo: <code>NWD_to_DWG_Gabotoxic_v1.0.1.zip</code></p>
     </div>
 
     <h2>2. Requisitos del equipo</h2>
     <ul>
       <li><strong>Windows 10 / 11 (64 bits)</strong>.</li>
       <li><strong>Autodesk Navisworks Manage o Simulate 2025, 2026 o 2027</strong>.</li>
-      <li><strong>Autodesk AutoCAD 2025, 2026 o 2027</strong> instalado en el mismo equipo (el plugin utiliza su motor nativo ACIS/ASM en segundo plano mediante <code>accoreconsole.exe</code>, sin abrir la interfaz de AutoCAD ni requerir licencias de terceros).</li>
+      <li><strong>Autodesk AutoCAD 2021, 2022, 2023, 2024, 2025, 2026 o 2027</strong> (en español, inglés o cualquier idioma) instalado en el mismo equipo (el plugin detecta automáticamente tu versión de AutoCAD y utiliza su motor nativo ACIS/ASM en segundo plano mediante <code>accoreconsole.exe</code>).</li>
       <li><strong>100 % local:</strong> no sube modelos a la nube ni requiere conexión a internet para exportar.</li>
     </ul>
 
@@ -175,7 +175,7 @@
         <div class="step-num">1</div>
         <div class="step-body">
           <strong>Descarga y descomprime el archivo ZIP</strong>
-          Descarga <code>NWD_to_DWG_Gabotoxic_v1.0.0.zip</code> desde la sección <em>Releases</em> de GitHub y extráelo en una carpeta local (por ejemplo <code>C:\Herramientas\NWD_to_DWG_Gabotoxic</code>). <em>No ejecutes el instalador desde adentro del ZIP sin descomprimirlo.</em>
+          Descarga <code>NWD_to_DWG_Gabotoxic_v1.0.1.zip</code> desde la sección <em>Releases</em> de GitHub y extráelo en una carpeta local (por ejemplo <code>C:\Herramientas\NWD_to_DWG_Gabotoxic</code>). <em>No ejecutes el instalador desde adentro del ZIP sin descomprimirlo.</em>
         </div>
       </div>
       <div class="step">
@@ -290,11 +290,11 @@
     <ul>
       <li><strong>Modelos de mina muy grandes (&gt; 30,000 elementos):</strong> activa la opción <em>Dividir en múltiples DWG</em> o recorta la <em>Caja de Sección</em> a la zona de interés. Un solo DWG con más de 30,000 sólidos ACIS resulta pesado incluso para el propio AutoCAD.</li>
       <li><strong>No aparece la pestaña en Navisworks:</strong> asegúrate de haber cerrado Navisworks antes de ejecutar <code>Instalar_NWD_to_DWG_Gabotoxic.bat</code> y de haber descomprimido el <code>.zip</code> primero.</li>
-      <li><strong>Error "No se encontró accoreconsole.exe":</strong> confirma que tienes instalado AutoCAD 2025, 2026 o 2027 en el equipo.</li>
+      <li><strong>Error "No se encontró accoreconsole.exe":</strong> confirma que tienes instalado AutoCAD 2021–2027 en el equipo.</li>
     </ul>
 
     <div class="footer">
-      <strong>NWD to DWG Gabotoxic v1.0.0</strong> · Desarrollado y mantenido por <a href="https://github.com/aticogabo-oss">@aticogabo-oss</a> · Licencia MIT
+      <strong>NWD to DWG Gabotoxic v1.0.1</strong> · Desarrollado y mantenido por <a href="https://github.com/aticogabo-oss">@aticogabo-oss</a> · Licencia MIT
     </div>
   </div>
 </body>

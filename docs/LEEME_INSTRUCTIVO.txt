@@ -1,5 +1,5 @@
 ====================================================================
-  NWD to DWG Gabotoxic v1.0.0 — Instructivo Rápido de Instalación y Uso
+  NWD to DWG Gabotoxic v1.0.1 — Instructivo Rápido de Instalación y Uso
 ====================================================================
 
 Descarga oficial (libre acceso):
@@ -9,7 +9,7 @@ Descarga oficial (libre acceso):
 Requisitos:
   - Windows 10/11 (64 bits)
   - Autodesk Navisworks Manage o Simulate 2025 / 2026 / 2027
-  - Autodesk AutoCAD 2025 / 2026 / 2027 (para generar los 3D Solids ACIS)
+  - Autodesk AutoCAD 2021–2027 (español, inglés o cualquier idioma)
 
 --------------------------------------------------------------------
 INSTALACIÓN (1 CLIC)

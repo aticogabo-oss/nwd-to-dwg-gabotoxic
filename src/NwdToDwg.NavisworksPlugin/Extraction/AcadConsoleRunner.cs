@@ -102,7 +102,11 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             {
                 @"C:\Program Files\Autodesk\AutoCAD 2027\accoreconsole.exe",
                 @"C:\Program Files\Autodesk\AutoCAD 2026\accoreconsole.exe",
-                @"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe"
+                @"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2024\accoreconsole.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2023\accoreconsole.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2022\accoreconsole.exe",
+                @"C:\Program Files\Autodesk\AutoCAD 2021\accoreconsole.exe"
             };
 
             foreach (string c in candidates)
@@ -126,18 +130,61 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             return null;
         }
 
-        public static string? FindAcadWorkerDll(string? explicitPath = null)
+        /// <summary>
+        /// Detects the .NET runtime hosted by the discovered AutoCAD installation:
+        /// - "net10" for AutoCAD 2027+
+        /// - "net8"  for AutoCAD 2025 / 2026
+        /// - "net48" for AutoCAD 2021 - 2024
+        /// </summary>
+        public static string DetectAutoCADRuntime(string acCoreConsolePath)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(acCoreConsolePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    string rtConfig = Path.Combine(dir, "acdbmgd.runtimeconfig.json");
+                    if (!File.Exists(rtConfig))
+                        return "net48"; // AutoCAD 2021-2024 (.NET Framework 4.8)
+
+                    string content = File.ReadAllText(rtConfig);
+                    if (content.IndexOf("net10.0", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        content.IndexOf("net11.0", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        content.IndexOf("\"10.", StringComparison.OrdinalIgnoreCase) >= 0)
+                        return "net10";
+
+                    return "net8"; // AutoCAD 2025-2026 (.NET 8.0)
+                }
+            }
+            catch { }
+            return "net8";
+        }
+
+        public static string? FindAcadWorkerDll(string? explicitPath = null, string? acCoreConsolePath = null)
         {
             if (!string.IsNullOrWhiteSpace(explicitPath) && File.Exists(explicitPath))
                 return explicitPath;
 
+            string runtimeTag = !string.IsNullOrWhiteSpace(acCoreConsolePath)
+                ? DetectAutoCADRuntime(acCoreConsolePath!)
+                : "net8";
+
+            string tfmFolder = runtimeTag switch
+            {
+                "net48" => "net48",
+                "net10" => "net10.0-windows",
+                _ => "net8.0-windows"
+            };
+
             string baseDir = Path.GetDirectoryName(typeof(AcadConsoleRunner).Assembly.Location) ?? AppDomain.CurrentDomain.BaseDirectory;
             string[] candidates =
             {
+                Path.Combine(baseDir, "AcadWorker", runtimeTag, "NwdToDwg.AcadWorker.dll"),
+                Path.Combine(baseDir, "AcadWorker", tfmFolder, "NwdToDwg.AcadWorker.dll"),
                 Path.Combine(baseDir, "AcadWorker", "NwdToDwg.AcadWorker.dll"),
                 Path.Combine(baseDir, "NwdToDwg.AcadWorker.dll"),
-                Path.GetFullPath(Path.Combine(baseDir, "..", "AcadWorker", "NwdToDwg.AcadWorker.dll")),
-                Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "NwdToDwg.AcadWorker", "bin", "Release", "net10.0-windows", "NwdToDwg.AcadWorker.dll"))
+                Path.GetFullPath(Path.Combine(baseDir, "..", "AcadWorker", runtimeTag, "NwdToDwg.AcadWorker.dll")),
+                Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "NwdToDwg.AcadWorker", "bin", "Release", tfmFolder, "NwdToDwg.AcadWorker.dll"))
             };
 
             foreach (string c in candidates)
@@ -196,17 +243,18 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 return new AcadRunResult
                 {
                     Success = false,
-                    ErrorMessage = "No se encontró AutoCAD accoreconsole.exe (se requiere AutoCAD 2025/2026/2027 instalado)."
+                    ErrorMessage = "No se encontró AutoCAD accoreconsole.exe (se requiere AutoCAD 2021–2027 instalado)."
                 };
             }
 
-            string? dll = FindAcadWorkerDll(workerDllPath);
+            string runtimeTag = DetectAutoCADRuntime(exe);
+            string? dll = FindAcadWorkerDll(workerDllPath, exe);
             if (dll == null)
             {
                 return new AcadRunResult
                 {
                     Success = false,
-                    ErrorMessage = "No se encontró NwdToDwg.AcadWorker.dll junto al plugin."
+                    ErrorMessage = $"No se encontró NwdToDwg.AcadWorker.dll ({runtimeTag}) junto al plugin."
                 };
             }
 
@@ -216,15 +264,17 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             string scriptPath = Path.Combine(tempDir, "build.scr");
             reportJsonPath ??= Path.ChangeExtension(outputDwgPath, ".report.json");
 
+            // Universal underscore-prefixed AutoCAD commands work in Spanish, English, and all localized AutoCAD versions
             string dllForScript = dll.Replace('\\', '/');
             string scriptContent =
+                "_.SETVAR\r\n" +
                 "SECURELOAD\r\n" +
                 "0\r\n" +
-                "NETLOAD\r\n" +
+                "_.NETLOAD\r\n" +
                 $"\"{dllForScript}\"\r\n" +
                 "NWD2DWG_BUILD\r\n" +
-                "QUIT\r\n" +
-                "Y\r\n";
+                "_.QUIT\r\n" +
+                "_Y\r\n";
 
             File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
@@ -333,6 +383,13 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                 string fullOut = stdout.ToString();
                 bool ok = File.Exists(outputDwgPath) && fullOut.Contains("DWG_BUILD_OK:");
 
+                string errDetail = string.Empty;
+                if (!ok)
+                {
+                    string tail = ExtractLastLines(stderr.Length > 0 ? stderr.ToString() : fullOut, 10);
+                    errDetail = $"La generación del DWG no completó DWG_BUILD_OK (AutoCAD runtime={runtimeTag}, exit={proc.ExitCode}).\n{tail}";
+                }
+
                 return new AcadRunResult
                 {
                     Success = ok,
@@ -340,7 +397,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
                     OutputDwgPath = outputDwgPath,
                     ReportJsonPath = reportJsonPath,
                     StdOut = fullOut,
-                    ErrorMessage = ok ? string.Empty : (stderr.Length > 0 ? stderr.ToString() : "La generación del DWG no completó DWG_BUILD_OK.")
+                    ErrorMessage = errDetail
                 };
             }
             finally
@@ -561,7 +618,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             CancellationToken cancellationToken)
         {
             string? exe = FindAcCoreConsole(acCoreConsolePath);
-            string? dll = FindAcadWorkerDll(workerDllPath);
+            string? dll = exe != null ? FindAcadWorkerDll(workerDllPath, exe) : null;
             if (exe == null || dll == null)
                 return new AcadRunResult { Success = false, ErrorMessage = "No se encontró accoreconsole.exe o AcadWorker.dll para fusionar." };
 
@@ -573,7 +630,7 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
             File.WriteAllLines(listFile, shardDwgs, new UTF8Encoding(false));
             string dllForScript = dll.Replace('\\', '/');
             File.WriteAllText(scriptPath,
-                $"SECURELOAD\r\n0\r\nNETLOAD\r\n\"{dllForScript}\"\r\nNWD2DWG_MERGE\r\nQUIT\r\nY\r\n",
+                $"_.SETVAR\r\nSECURELOAD\r\n0\r\n_.NETLOAD\r\n\"{dllForScript}\"\r\nNWD2DWG_MERGE\r\n_.QUIT\r\n_Y\r\n",
                 new UTF8Encoding(false));
 
             var psi = new ProcessStartInfo
@@ -678,6 +735,17 @@ namespace NwdToDwg.NavisworksPlugin.Extraction
 
             agg.LayersCreated = maxLayers;
             return agg;
+        }
+
+        private static string ExtractLastLines(string text, int maxLines)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+            string[] all = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            int start = Math.Max(0, all.Length - maxLines);
+            var sb = new StringBuilder();
+            for (int i = start; i < all.Length; i++)
+                sb.AppendLine("  " + all[i].Trim());
+            return sb.ToString().TrimEnd();
         }
     }
 }

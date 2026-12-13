@@ -7,7 +7,7 @@ Plugin nativo y gratuito para **Autodesk Navisworks Manage y Simulate (2025, 202
 ## Descarga directa (para usuarios)
 
 1. Ve a la sección de [**Última versión (Releases)**](https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest) o descarga directamente el paquete completo:
-   - [**Descargar `NWD_to_DWG_Gabotoxic_v1.0.0.zip`**](https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest/download/NWD_to_DWG_Gabotoxic_v1.0.0.zip)
+   - [**Descargar `NWD_to_DWG_Gabotoxic_v1.0.1.zip`**](https://github.com/aticogabo-oss/nwd-to-dwg-gabotoxic/releases/latest/download/NWD_to_DWG_Gabotoxic_v1.0.1.zip)
    - Incluye: plugin precompilado para Navisworks 2025–2027, motor AutoCAD 3D Solid, CLI `nwd2dwg.exe`, instalador/desinstalador 1-clic y **manual instructivo paso a paso en PDF, HTML y TXT**.
 2. **Descomprime** todo el `.zip` en una carpeta local (no lo ejecutes desde adentro del ZIP).
 3. **Cierra Navisworks** y haz doble clic en **`Instalar_NWD_to_DWG_Gabotoxic.bat`**.
@@ -37,7 +37,7 @@ Plugin nativo y gratuito para **Autodesk Navisworks Manage y Simulate (2025, 202
 
 - **Windows 10 / 11 (64 bits)**
 - **Autodesk Navisworks Manage o Simulate 2025, 2026 o 2027**
-- **Autodesk AutoCAD 2025, 2026 o 2027** (usa `accoreconsole.exe` en segundo plano)
+- **Autodesk AutoCAD 2021, 2022, 2023, 2024, 2025, 2026 o 2027** (en español, inglés o cualquier idioma; usa `accoreconsole.exe` en segundo plano)
 
 ---
 

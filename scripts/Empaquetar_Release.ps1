@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.0.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,7 +25,9 @@ New-Item -ItemType Directory -Force -Path `
     (Join-Path $contentsDir "en-US"), `
     (Join-Path $contentsDir "es-ES"), `
     (Join-Path $contentsDir "Resources"), `
-    $workerDir | Out-Null
+    (Join-Path $workerDir "net48"), `
+    (Join-Path $workerDir "net8"), `
+    (Join-Path $workerDir "net10") | Out-Null
 
 # Bundle manifest & binaries
 Copy-Item (Join-Path $root "PackageContents.xml") (Join-Path $bundleDir "PackageContents.xml") -Force
@@ -38,11 +40,23 @@ Copy-Item (Join-Path $root "src\NwdToDwg.NavisworksPlugin\en-US\NwdToDwgPlugin.x
 Copy-Item (Join-Path $root "src\NwdToDwg.NavisworksPlugin\Resources\export_16.png") (Join-Path $contentsDir "Resources\export_16.png") -Force
 Copy-Item (Join-Path $root "src\NwdToDwg.NavisworksPlugin\Resources\export_32.png") (Join-Path $contentsDir "Resources\export_32.png") -Force
 
-$acOut = Join-Path $root "src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows"
-Copy-Item (Join-Path $acOut "NwdToDwg.AcadWorker.dll") $workerDir -Force
-Copy-Item (Join-Path $acOut "NwdToDwg.Core.dll") $workerDir -Force
-if (Test-Path (Join-Path $acOut "NwdToDwg.AcadWorker.deps.json")) {
-    Copy-Item (Join-Path $acOut "NwdToDwg.AcadWorker.deps.json") $workerDir -Force
+# Multi-version AutoCAD workers: 2021-2024 (net48), 2025-2026 (net8), 2027 (net10)
+$ac48 = Join-Path $root "src\NwdToDwg.AcadWorker\bin\Release\net48"
+Copy-Item (Join-Path $ac48 "NwdToDwg.AcadWorker.dll") (Join-Path $workerDir "net48") -Force
+Copy-Item (Join-Path $ac48 "NwdToDwg.Core.dll") (Join-Path $workerDir "net48") -Force
+
+$ac8 = Join-Path $root "src\NwdToDwg.AcadWorker\bin\Release\net8.0-windows"
+Copy-Item (Join-Path $ac8 "NwdToDwg.AcadWorker.dll") (Join-Path $workerDir "net8") -Force
+Copy-Item (Join-Path $ac8 "NwdToDwg.Core.dll") (Join-Path $workerDir "net8") -Force
+if (Test-Path (Join-Path $ac8 "NwdToDwg.AcadWorker.deps.json")) {
+    Copy-Item (Join-Path $ac8 "NwdToDwg.AcadWorker.deps.json") (Join-Path $workerDir "net8") -Force
+}
+
+$ac10 = Join-Path $root "src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows"
+Copy-Item (Join-Path $ac10 "NwdToDwg.AcadWorker.dll") (Join-Path $workerDir "net10") -Force
+Copy-Item (Join-Path $ac10 "NwdToDwg.Core.dll") (Join-Path $workerDir "net10") -Force
+if (Test-Path (Join-Path $ac10 "NwdToDwg.AcadWorker.deps.json")) {
+    Copy-Item (Join-Path $ac10 "NwdToDwg.AcadWorker.deps.json") (Join-Path $workerDir "net10") -Force
 }
 
 $cliOut = Join-Path $root "src\NwdToDwg.Cli\bin\Release\net48"

@@ -1,29 +1,36 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <UseWPF>true</UseWPF>
+    <!-- Multi-target so ONE bundle works natively across AutoCAD 2021-2024 (net48), 2025-2026 (net8.0), and 2027 (net10.0) -->
+    <TargetFrameworks>net48;net8.0-windows;net10.0-windows</TargetFrameworks>
+    <UseWPF Condition="'$(TargetFramework)' != 'net48'">true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <RootNamespace>NwdToDwg.AcadWorker</RootNamespace>
     <AssemblyName>NwdToDwg.AcadWorker</AssemblyName>
-    <AutoCADDir Condition="'$(AutoCADDir)' == ''">C:\Program Files\Autodesk\AutoCAD 2027</AutoCADDir>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-    <NoWarn>MSB3277</NoWarn>
+    <NoWarn>MSB3277;NU1701</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\NwdToDwg.Core\NwdToDwg.Core.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Reference Include="AcCoreMgd">
-      <HintPath>$(AutoCADDir)\AcCoreMgd.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="AcDbMgd">
-      <HintPath>$(AutoCADDir)\AcDbMgd.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
+  <!-- AutoCAD 2021 - 2024 (.NET Framework 4.8) -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="AutoCAD.NET.Core" Version="24.0.0" ExcludeAssets="runtime" />
+    <PackageReference Include="AutoCAD.NET.Model" Version="24.0.0" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- AutoCAD 2025 - 2026 (.NET 8.0) -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <PackageReference Include="AutoCAD.NET.Core" Version="25.0.0" ExcludeAssets="runtime" />
+    <PackageReference Include="AutoCAD.NET.Model" Version="25.0.0" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <!-- AutoCAD 2027 (.NET 10.0) -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-windows'">
+    <PackageReference Include="AutoCAD.NET.Core" Version="26.0.0" ExcludeAssets="runtime" />
+    <PackageReference Include="AutoCAD.NET.Model" Version="26.0.0" ExcludeAssets="runtime" />
   </ItemGroup>
 </Project>

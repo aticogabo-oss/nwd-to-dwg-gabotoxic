@@ -308,8 +308,8 @@ namespace NwdToDwg.NavisworksPlugin.UI
 
             string? acad = AcadConsoleRunner.FindAcCoreConsole();
             AppendLog(acad != null
-                ? $"Motor AutoCAD detectado: {acad} (RAM libre: {freeGb:F1} GB)"
-                : "ADVERTENCIA: No se detectó AutoCAD accoreconsole.exe en las rutas estándar.");
+                ? $"Motor AutoCAD detectado: {acad} (runtime: {AcadConsoleRunner.DetectAutoCADRuntime(acad)}, RAM libre: {freeGb:F1} GB)"
+                : "ADVERTENCIA: No se detectó AutoCAD accoreconsole.exe (se requiere AutoCAD 2021–2027).");
         }
 
         private static void AddRow(TableLayoutPanel grid, int row, string labelText, Control ctrl)

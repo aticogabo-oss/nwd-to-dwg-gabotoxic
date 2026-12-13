@@ -36,7 +36,18 @@ namespace NwdToDwg.AcadWorker
 
             public override bool Equals(object? obj) => obj is ShapeKey k && Equals(k);
 
-            public override int GetHashCode() => HashCode.Combine(VertCount, TriCount, Hash1, Hash2);
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = 17;
+                    h = h * 31 + VertCount;
+                    h = h * 31 + TriCount;
+                    h = h * 31 + Hash1.GetHashCode();
+                    h = h * 31 + Hash2.GetHashCode();
+                    return h;
+                }
+            }
         }
 
         private sealed class PreparedShell

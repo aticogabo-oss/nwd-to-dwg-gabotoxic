@@ -400,7 +400,7 @@ namespace NwdToDwg.Tests
             string scr = Path.Combine(workDir, $"{commandName}.scr");
             string dllPath = workerDll.Replace('\\', '/');
             File.WriteAllText(scr,
-                $"SECURELOAD\r\n0\r\nNETLOAD\r\n\"{dllPath}\"\r\n{commandName}\r\nQUIT\r\nY\r\n",
+                $"_.SETVAR\r\nSECURELOAD\r\n0\r\n_.NETLOAD\r\n\"{dllPath}\"\r\n{commandName}\r\n_.QUIT\r\n_Y\r\n",
                 new UTF8Encoding(false));
 
             var psi = new ProcessStartInfo

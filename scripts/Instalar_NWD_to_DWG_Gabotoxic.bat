@@ -34,7 +34,9 @@ if exist "%BUNDLE%" rmdir /s /q "%BUNDLE%"
 if not exist "%CONTENTS%\en-US" mkdir "%CONTENTS%\en-US" || exit /b 1
 if not exist "%CONTENTS%\es-ES" mkdir "%CONTENTS%\es-ES" || exit /b 1
 if not exist "%CONTENTS%\Resources" mkdir "%CONTENTS%\Resources" || exit /b 1
-if not exist "%WORKER%" mkdir "%WORKER%" || exit /b 1
+if not exist "%WORKER%\net48" mkdir "%WORKER%\net48" || exit /b 1
+if not exist "%WORKER%\net8" mkdir "%WORKER%\net8" || exit /b 1
+if not exist "%WORKER%\net10" mkdir "%WORKER%\net10" || exit /b 1
 
 copy /y "%ROOT%\PackageContents.xml" "%BUNDLE%\PackageContents.xml" >nul || exit /b 1
 
@@ -45,10 +47,19 @@ copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\en-US\NwdToDwgPlugin.xaml" "%CONTE
 copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\Resources\export_16.png" "%CONTENTS%\Resources\export_16.png" >nul || exit /b 1
 copy /y "%ROOT%\src\NwdToDwg.NavisworksPlugin\Resources\export_32.png" "%CONTENTS%\Resources\export_32.png" >nul || exit /b 1
 
-copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.dll" "%WORKER%\" >nul || exit /b 1
-copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.Core.dll" "%WORKER%\" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net48\NwdToDwg.AcadWorker.dll" "%WORKER%\net48\" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net48\NwdToDwg.Core.dll" "%WORKER%\net48\" >nul || exit /b 1
+
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net8.0-windows\NwdToDwg.AcadWorker.dll" "%WORKER%\net8\" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net8.0-windows\NwdToDwg.Core.dll" "%WORKER%\net8\" >nul || exit /b 1
+if exist "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net8.0-windows\NwdToDwg.AcadWorker.deps.json" (
+    copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net8.0-windows\NwdToDwg.AcadWorker.deps.json" "%WORKER%\net8\" >nul || exit /b 1
+)
+
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.dll" "%WORKER%\net10\" >nul || exit /b 1
+copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.Core.dll" "%WORKER%\net10\" >nul || exit /b 1
 if exist "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.deps.json" (
-    copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.deps.json" "%WORKER%\" >nul || exit /b 1
+    copy /y "%ROOT%\src\NwdToDwg.AcadWorker\bin\Release\net10.0-windows\NwdToDwg.AcadWorker.deps.json" "%WORKER%\net10\" >nul || exit /b 1
 )
 
 copy /y "%ROOT%\src\NwdToDwg.Cli\bin\Release\net48\nwd2dwg.exe" "%CONTENTS%\" >nul || exit /b 1
