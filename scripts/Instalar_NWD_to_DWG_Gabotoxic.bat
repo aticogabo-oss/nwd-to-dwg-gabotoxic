@@ -12,6 +12,14 @@ echo ========================================================
 echo  Instalando NWD to DWG Gabotoxic (Navisworks 2025-2027)
 echo ========================================================
 
+tasklist /FI "IMAGENAME eq Roamer.exe" 2>NUL | find /I "Roamer.exe" >NUL
+if not errorlevel 1 (
+    echo [AVISO] Navisworks (Roamer.exe^) esta abierto y bloquea las DLL del plugin.
+    echo         Cierra Navisworks primero y vuelve a ejecutar este instalador.
+    pause
+    exit /b 1
+)
+
 if not exist "%ROOT%\src\NwdToDwg.NavisworksPlugin\bin\Release\net48\NwdToDwg.NavisworksPlugin.dll" (
     echo Compilando solucion en Release...
     dotnet build "%ROOT%\NwdToDwgGabotoxic.sln" -c Release
@@ -23,10 +31,10 @@ if not exist "%ROOT%\src\NwdToDwg.NavisworksPlugin\bin\Release\net48\NwdToDwg.Na
 
 if exist "%OLD_BUNDLE%" rmdir /s /q "%OLD_BUNDLE%"
 if exist "%BUNDLE%" rmdir /s /q "%BUNDLE%"
-mkdir "%CONTENTS%\en-US" || exit /b 1
-mkdir "%CONTENTS%\es-ES" || exit /b 1
-mkdir "%CONTENTS%\Resources" || exit /b 1
-mkdir "%WORKER%" || exit /b 1
+if not exist "%CONTENTS%\en-US" mkdir "%CONTENTS%\en-US" || exit /b 1
+if not exist "%CONTENTS%\es-ES" mkdir "%CONTENTS%\es-ES" || exit /b 1
+if not exist "%CONTENTS%\Resources" mkdir "%CONTENTS%\Resources" || exit /b 1
+if not exist "%WORKER%" mkdir "%WORKER%" || exit /b 1
 
 copy /y "%ROOT%\PackageContents.xml" "%BUNDLE%\PackageContents.xml" >nul || exit /b 1
 
@@ -55,5 +63,5 @@ echo.
 echo CLI disponible en:
 echo      %CONTENTS%\nwd2dwg.exe
 echo.
-echo Abre o reinicia Navisworks para ver la pestana "NWD to DWG Gabotoxic".
+echo Abre Navisworks para ver la pestana "NWD to DWG Gabotoxic".
 endlocal
